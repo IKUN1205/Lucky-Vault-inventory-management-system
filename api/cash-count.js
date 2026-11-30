@@ -30,13 +30,15 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { requireSession } from './_lib/session.js'
+import { postText, storefrontWebhook } from './_lib/notify.js'
 
 const SUPABASE_URL = process.env.SUPABASE_URL
   || process.env.VITE_SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
   || process.env.SUPABASE_ANON_KEY
   || process.env.VITE_SUPABASE_ANON_KEY
-const LARK_STOREFRONT = process.env.LARK_WEBHOOK_STOREFRONT
+// Discord #team-storefront first (Gary 2026-11-30), then the old Lark storefront group, then Lark main.
+const LARK_STOREFRONT = storefrontWebhook()?.url
   || process.env.LARK_WEBHOOK_URL
 
 export const config = { maxDuration: 30 }
@@ -171,10 +173,7 @@ async function computeExpected(supabase) {
 async function postLark(text) {
   if (!LARK_STOREFRONT) return false
   try {
-    const r = await fetch(LARK_STOREFRONT, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text } }),
-    })
+    const r = await postText(LARK_STOREFRONT, text)
     return r.ok
   } catch (e) { console.error('[cash-count] Lark failed:', e); return false }
 }

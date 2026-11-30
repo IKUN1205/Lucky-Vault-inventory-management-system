@@ -14,6 +14,7 @@
 //     full signed net_cash goes to the legacy payment_method_id.
 
 import { createClient } from '@supabase/supabase-js'
+import { postText, storefrontWebhook, isDiscordWebhook } from './_lib/notify.js'
 
 const SUPABASE_URL = process.env.SUPABASE_URL
   || process.env.VITE_SUPABASE_URL
@@ -21,7 +22,8 @@ const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
   || process.env.SUPABASE_ANON_KEY
   || process.env.VITE_SUPABASE_ANON_KEY
 const CRON_SECRET = process.env.CRON_SECRET
-const LARK_STOREFRONT = process.env.LARK_WEBHOOK_STOREFRONT
+// Discord #team-storefront first (Gary 2026-11-30), then the old Lark storefront group, then Lark main.
+const LARK_STOREFRONT = storefrontWebhook()?.url
   || process.env.LARK_WEBHOOK_URL
 // Optional: Mr. Vault's Lark open_id (the 'ou_xxxxx...' string). If set,
 // the cash alert pings him specifically. If not set, falls back to @all.
@@ -155,24 +157,22 @@ export default async function handler(req, res) {
       //   - LARK_USER_MR_VAULT env var set → ping Mr. Vault specifically
       //     ('ou_xxxxx...' format from Lark admin / decoded contact card)
       //   - Else fall back to @all so SOMEONE in the group gets a push
-      const mention = MR_VAULT_OPEN_ID
-        ? `<at user_id="${MR_VAULT_OPEN_ID}">Mr. Vault</at>`
-        : `<at user_id="all">@all</at> — Mr. Vault`
+      // Lark <at> tags mean nothing on Discord — there it is plain text.
+      const mention = isDiscordWebhook(LARK_STOREFRONT)
+        ? 'Mr. Vault'
+        : MR_VAULT_OPEN_ID
+          ? `<at user_id="${MR_VAULT_OPEN_ID}">Mr. Vault</at>`
+          : `<at user_id="all">@all</at> — Mr. Vault`
       const text = [
         `💰 Cash drawer over $${THRESHOLD.toLocaleString()}`,
         `Today's cash: $${cashNet.toFixed(2)} (${ptDate})`,
         `${mention}, please come pick it up 🏃`,
         nowPtStamp(),
       ].join('\n')
-      const r = await fetch(LARK_STOREFRONT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msg_type: 'text', content: { text } }),
-      })
-      const respText = await r.text()
+      const r = await postText(LARK_STOREFRONT, text)
       if (!r.ok) {
-        console.error('[cash-alert-eod] Lark non-OK:', r.status, respText)
-        return res.status(502).json({ ...summary, lark_status: r.status, lark_response: respText })
+        console.error('[cash-alert-eod] webhook non-OK:', r.status, r.body)
+        return res.status(502).json({ ...summary, lark_status: r.status, lark_response: r.body })
       }
     }
 

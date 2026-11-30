@@ -33,6 +33,13 @@
 //                                             — sale / trade / buy)
 // Either env var falls back to LARK_WEBHOOK_URL if unset, so messages are
 // never silently dropped. Duplicate targets are deduped before dispatch.
+//
+//   DISCORD_WEBHOOK_STOREFRONT             → Discord team server #team-storefront
+//                                            (Gary 2026-11-30: replaces LARK_WEBHOOK_STOREFRONT for
+//                                             storefront transactions, cash alerts and Front Store
+//                                             counts; Lark storefront is only used if it is unset)
+
+import { postText, storefrontWebhook } from './_lib/notify.js'
 
 // Carrier → tracking URL template. Keep keys in sync with the dropdown in
 // PurchasedItems.jsx. "Other" / unknown carriers fall back to 17track which
@@ -247,14 +254,9 @@ export default async function handler(req, res) {
     try { messageText = buildMessage(body) }
     catch (err) { return res.status(400).json({ error: err.message }) }
     try {
-      const r = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msg_type: 'text', content: { text: messageText } })
-      })
-      const txt = await r.text()
-      if (!r.ok) return res.status(502).json({ error: 'Lark webhook failed', status: r.status, details: txt })
-      return res.status(200).json({ ok: true, lark: txt, target: roomWebhook ? 'room' : 'main' })
+      const r = await postText(webhookUrl, messageText)
+      if (!r.ok) return res.status(502).json({ error: 'Webhook failed', status: r.status, details: r.body })
+      return res.status(200).json({ ok: true, lark: r.body, target: roomWebhook ? 'room' : 'main' })
     } catch (err) {
       return res.status(500).json({ error: 'Failed to call Lark webhook', message: String(err?.message || err) })
     }
@@ -340,13 +342,8 @@ async function handleStreamCount(body, res) {
 
   const results = await Promise.all(sends.map(async s => {
     try {
-      const r = await fetch(s.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msg_type: 'text', content: { text: s.text } })
-      })
-      const text = await r.text()
-      return { target: s.target, ok: r.ok, status: r.status, response: text }
+      const r = await postText(s.url, s.text)
+      return { target: s.target, ok: r.ok, status: r.status, response: r.body }
     } catch (err) {
       console.error(`[lark-notify] stream_count ${s.target} send failed:`, err)
       return { target: s.target, ok: false, error: String(err?.message || err) }
@@ -379,13 +376,8 @@ async function handleStreamCountUndone(body, res) {
 
   const results = await Promise.all(sends.map(async s => {
     try {
-      const r = await fetch(s.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msg_type: 'text', content: { text: s.text } })
-      })
-      const txt = await r.text()
-      return { target: s.target, ok: r.ok, status: r.status, response: txt }
+      const r = await postText(s.url, s.text)
+      return { target: s.target, ok: r.ok, status: r.status, response: r.body }
     } catch (err) {
       console.error(`[lark-notify] stream_count_undone ${s.target} send failed:`, err)
       return { target: s.target, ok: false, error: String(err?.message || err) }
@@ -411,26 +403,21 @@ async function handleStorefrontTransaction(body, res) {
     console.error('[lark-notify] storefront_transaction: bad payload:', err)
     return res.status(400).json({ error: err.message || 'Invalid payload' })
   }
-  const storefrontUrl = process.env.LARK_WEBHOOK_STOREFRONT
-  const url = storefrontUrl || process.env.LARK_WEBHOOK_URL
+  const sf = storefrontWebhook()   // Discord #team-storefront first (Gary 2026-11-30), then Lark storefront
+  const url = sf?.url || process.env.LARK_WEBHOOK_URL
   if (!url) {
     console.error('[lark-notify] storefront_transaction: no webhook configured')
-    return res.status(500).json({ error: 'No webhook configured (LARK_WEBHOOK_STOREFRONT / LARK_WEBHOOK_URL)' })
+    return res.status(500).json({ error: 'No webhook configured (DISCORD_WEBHOOK_STOREFRONT / LARK_WEBHOOK_STOREFRONT / LARK_WEBHOOK_URL)' })
   }
   try {
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text } }),
-    })
-    const txt = await r.text()
+    const r = await postText(url, text)
     if (!r.ok) {
-      console.error('[lark-notify] storefront_transaction: Lark non-OK:', r.status, txt)
-      return res.status(502).json({ error: 'Lark webhook failed', status: r.status, details: txt })
+      console.error('[lark-notify] storefront_transaction: webhook non-OK:', r.status, r.body)
+      return res.status(502).json({ error: 'Webhook failed', status: r.status, details: r.body })
     }
     return res.status(200).json({
-      ok: true, lark: txt,
-      target: storefrontUrl ? 'storefront' : 'main_fallback',
+      ok: true, lark: r.body,
+      target: sf ? sf.target : 'main_fallback',
     })
   } catch (err) {
     console.error('[lark-notify] storefront_transaction: send failed:', err)
@@ -459,18 +446,13 @@ async function handlePlatformSale(body, res) {
     return res.status(500).json({ error: `No webhook configured (LARK_WEBHOOK_STREAM_* / LARK_WEBHOOK_URL) for channel ${channel}` })
   }
   try {
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msg_type: 'text', content: { text } }),
-    })
-    const txt = await r.text()
+    const r = await postText(url, text)
     if (!r.ok) {
-      console.error('[lark-notify] platform_sale: Lark non-OK:', r.status, txt)
-      return res.status(502).json({ error: 'Lark webhook failed', status: r.status, details: txt })
+      console.error('[lark-notify] platform_sale: webhook non-OK:', r.status, r.body)
+      return res.status(502).json({ error: 'Webhook failed', status: r.status, details: r.body })
     }
     return res.status(200).json({
-      ok: true, lark: txt,
+      ok: true, lark: r.body,
       target: roomUrl ? `room:${channel}` : 'main_fallback',
     })
   } catch (err) {
@@ -619,7 +601,7 @@ export function getRoomWebhook(roomName) {
   if (n.includes('pokeauction'))                          return process.env.LARK_WEBHOOK_STREAM_POKEAUCTIONHOUSE || null
   // Front Store counts land in the storefront group (Gary 2026-08-24: store
   // uses the same count flow). Master has no room group — falls to main.
-  if (n.includes('front store'))                          return process.env.LARK_WEBHOOK_STOREFRONT || null
+  if (n.includes('front store'))                          return storefrontWebhook()?.url || null
   return null
 }
 

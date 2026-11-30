@@ -1,0 +1,72 @@
+// Post a plain-text notification to a chat webhook, in the format that webhook expects.
+//
+// Gary 2026-11-30: storefront notifications move from the Lark "Storefront Chats" group to the
+// Discord team server channel #team-storefront. Lark webhooks take {msg_type:'text', content:{text}};
+// Discord webhooks take {content} and cap a message at 2000 characters, so long texts are split on
+// line breaks. Mentions are disabled on Discord so free text (counter notes, customer names) can
+// never ping @everyone or a role.
+
+const DISCORD_RX = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\//i
+const DISCORD_MAX = 1900
+
+export function isDiscordWebhook(url) {
+  return DISCORD_RX.test(String(url || ''))
+}
+
+// Storefront destination: Discord first, then the old Lark storefront group.
+// Returns { url, target } or null.
+export function storefrontWebhook() {
+  if (process.env.DISCORD_WEBHOOK_STOREFRONT) return { url: process.env.DISCORD_WEBHOOK_STOREFRONT, target: 'discord_storefront' }
+  if (process.env.LARK_WEBHOOK_STOREFRONT) return { url: process.env.LARK_WEBHOOK_STOREFRONT, target: 'lark_storefront' }
+  return null
+}
+
+function splitForDiscord(text) {
+  const out = []
+  let cur = ''
+  for (const line of String(text).split('\n')) {
+    // a single line longer than the cap is hard-split
+    let rest = line
+    while (rest.length > DISCORD_MAX) {
+      if (cur) { out.push(cur); cur = '' }
+      out.push(rest.slice(0, DISCORD_MAX))
+      rest = rest.slice(DISCORD_MAX)
+    }
+    if (cur && cur.length + 1 + rest.length > DISCORD_MAX) { out.push(cur); cur = '' }
+    cur = cur ? cur + '\n' + rest : rest
+  }
+  if (cur) out.push(cur)
+  return out.length ? out : ['(empty)']
+}
+
+// Returns { ok, status, body } like a single fetch would; on Discord a multi-part message stops at
+// the first failed part and reports it.
+export async function postText(url, text) {
+  if (isDiscordWebhook(url)) {
+    const sep = url.includes('?') ? '&' : '?'
+    let last = { ok: true, status: 204, body: '' }
+    for (const part of splitForDiscord(text)) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const r = await fetch(url + sep + 'wait=true', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: part, allowed_mentions: { parse: [] } }),
+        })
+        last = { ok: r.ok, status: r.status, body: await r.text() }
+        if (r.status !== 429) break
+        // rate limited: wait what Discord asks (capped) and resend the same chunk
+        let wait = 1
+        try { wait = Number(JSON.parse(last.body).retry_after) || 1 } catch { /* keep 1s */ }
+        await new Promise(ok => setTimeout(ok, Math.min(wait, 5) * 1000))
+      }
+      if (!last.ok) return last
+    }
+    return last
+  }
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ msg_type: 'text', content: { text } }),
+  })
+  return { ok: r.ok, status: r.status, body: await r.text() }
+}
