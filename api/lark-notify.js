@@ -397,11 +397,17 @@ async function handleStreamCountUndone(body, res) {
 // identical to what the previous default-path handler expected — just the
 // destination is different.
 async function handleStorefrontTransaction(body, res) {
+  let enrichedBody = body
+  try {
+    enrichedBody = await enrichStorefrontMarkets(body)
+  } catch (err) {
+    console.warn('[lark-notify] market fallback skipped:', err?.message || err)
+  }
   let text
   let embed = null
   try {
-    text = buildMessage(body)
-    embed = buildStorefrontEmbed(body)
+    text = buildMessage(enrichedBody)
+    embed = buildStorefrontEmbed(enrichedBody)
   } catch (err) {
     console.error('[lark-notify] storefront_transaction: bad payload:', err)
     return res.status(400).json({ error: err.message || 'Invalid payload' })
@@ -2287,6 +2293,99 @@ export function cleanStorefrontItem(it) {
 
 function escDiscordMd(s) {
   return String(s || '').replace(/([\\*_~`[\]()<>|])/g, '\\$1')
+}
+
+const MARKET_FEED_URL = 'https://lv-slabs.luckyvault.us/kaitori/market_prices.json'
+const MARKET_FEED_TTL_MS = 10 * 60 * 1000
+let _mpFeedCache = { ts: 0, prices: null }
+
+function _normProductName(s) {
+  let t = String(s || '').trim()
+  // Strip optional "Pokemon | " / "One Piece | " brand prefix
+  t = t.replace(/^[A-Za-z0-9 &]+\|\s*/, '')
+  // Strip trailing manual copy tag like "#2" (only bare digits after #, never card numbers like #145/131)
+  t = t.replace(/\s+#\d{1,2}\s*$/, '')
+  return t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+// Server-side MP fallback for storefront notifications (Gary 2026-12-04):
+// When a sealed or hand-typed sealed item arrives without `market`, look it up
+// from market_prices.json by product_id (exact uuid8) or unique exact normalized
+// product name. Fail-open on network errors so notifications are never delayed.
+export async function enrichStorefrontMarkets(body, fetchFn = fetch) {
+  if (!body || body.type !== 'storefront_transaction' || body.transaction_type === 'buy') return body
+  const items = Array.isArray(body.items) ? body.items : []
+  if (items.length === 0) return body
+  const needLookup = items.some(it => it && (it.market == null || !(Number(it.market) > 0)))
+  if (!needLookup) return body
+
+  let prices = null
+  const now = Date.now()
+  if (_mpFeedCache.prices && now - _mpFeedCache.ts < MARKET_FEED_TTL_MS && fetchFn === fetch) {
+    prices = _mpFeedCache.prices
+  } else {
+    try {
+      const opts = { headers: { 'User-Agent': 'lv-inventory-notify/1.0' } }
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        opts.signal = AbortSignal.timeout(4000)
+      }
+      const r = await fetchFn(MARKET_FEED_URL, opts)
+      if (r && r.ok) {
+        const feed = await r.json()
+        const rawPrices = feed && typeof feed === 'object' && feed.prices && typeof feed.prices === 'object'
+          ? feed.prices : null
+        if (rawPrices) {
+          prices = rawPrices
+          if (fetchFn === fetch) _mpFeedCache = { ts: now, prices }
+        }
+      }
+    } catch {
+      return body
+    }
+  }
+  if (!prices) return body
+
+  // Build unique normalized-name index across ALL entries (including null-priced ones)
+  // so an unpriced SKU sharing a name with a priced SKU is treated as ambiguous and never
+  // borrows the other product's price.
+  const byNameCount = new Map()
+  const byNameEntry = new Map()
+  for (const [, entry] of Object.entries(prices)) {
+    if (!entry || !entry.name) continue
+    const k = _normProductName(entry.name)
+    if (!k) continue
+    byNameCount.set(k, (byNameCount.get(k) || 0) + 1)
+    if (Number(entry.market) > 0) byNameEntry.set(k, entry)
+  }
+
+  let changed = false
+  const nextItems = items.map(it => {
+    if (!it || (it.market != null && Number(it.market) > 0)) return it
+    let hit = null
+    let matchedById = false
+    const pid8 = it.product_id ? String(it.product_id).trim().slice(0, 8) : ''
+    if (pid8 && Object.prototype.hasOwnProperty.call(prices, pid8)) {
+      // Authoritative product_id match: if this exact SKU has no price in the feed, keep it unpriced!
+      if (prices[pid8] && Number(prices[pid8].market) > 0) {
+        hit = prices[pid8]
+        matchedById = true
+      }
+    } else if (it.kind === 'sealed' || it.kind === 'single_manual') {
+      const { cleanName } = cleanStorefrontItem(it)
+      const k = _normProductName(cleanName)
+      if (k && byNameCount.get(k) === 1 && byNameEntry.has(k)) {
+        hit = byNameEntry.get(k)
+      }
+    }
+    if (!hit) return it
+    changed = true
+    return {
+      ...it,
+      market: Number(hit.market),
+      market_verified: matchedById ? !!hit.pinned : false,
+    }
+  })
+  return changed ? { ...body, items: nextItems } : body
 }
 
 // Build a compact, scannable Discord Embed Card for storefront transactions & cash alerts

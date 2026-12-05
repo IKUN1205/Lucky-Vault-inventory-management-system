@@ -858,6 +858,7 @@ export default function StorefrontSale() {
               const mkv = mk && Number(mk.market) > 0 ? Number(mk.market) : null
               return {
                 kind: 'sealed',
+                product_id: line.product.id,
                 name: `${line.product.brand} | ${line.product.name}`,
                 quantity: Number(line.quantity) || 1,
                 price: Number(line.price) || 0,
