@@ -880,7 +880,9 @@ export default function StorefrontSale() {
               }
             }
             if (line.kind === 'single') {
-              const setLabel = line.single.set?.name ? ` (${line.single.set.name})` : ''
+              const rawSet = String(line.single.set?.name || '').trim()
+              const cleanSet = rawSet && !/^unknown\s+set\b|sheet\s+import/i.test(rawSet) ? rawSet : ''
+              const setLabel = cleanSet ? ` (${cleanSet})` : ''
               return {
                 kind: 'single',
                 name: `${line.single.card_name}${line.single.card_number ? ` #${line.single.card_number}` : ''}${setLabel}`,
@@ -897,21 +899,23 @@ export default function StorefrontSale() {
             if (line.kind === 'single_pending') {
               return {
                 kind: 'single',
-                name: `${line.source.card_name}${line.source.card_number ? ` #${line.source.card_number}` : ''} — Front Store short, comes out of Inventory if it has it`,
+                name: `${line.source.card_name}${line.source.card_number ? ` #${line.source.card_number}` : ''}`,
                 quantity: Number(line.quantity) || 1,
                 price: Number(line.price) || 0,
+                market: line.source?.current_market_price_usd != null
+                  ? Number(line.source.current_market_price_usd) : null,
+                stock_note: 'Front Store short',
               }
             }
-            // Manual lines (slab_manual / single_manual) — Lark gets the
-            // kind + description as-is so the feed clearly says "this was
-            // hand-typed, not a system match". A not-in-system SALE line is
-            // made loud: it is the trigger for someone to reconcile it.
+            // Manual lines (slab_manual / single_manual) — Lark/Discord gets clean
+            // card name + structured stock_note flag for reconciliation.
             if (line.notInSystem) {
               return {
                 kind: line.kind,
-                name: `${line.card_name || line.description}${line.card_number ? ` #${line.card_number}` : ''} — NOT IN SYSTEM, needs reconcile`,
+                name: `${line.card_name || line.description}${line.card_number ? ` #${line.card_number}` : ''}`,
                 quantity: Number(line.quantity) || 1,
                 price: Number(line.price) || 0,
+                stock_note: 'Not in system',
               }
             }
             return {

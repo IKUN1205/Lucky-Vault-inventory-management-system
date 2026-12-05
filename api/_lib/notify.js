@@ -70,3 +70,26 @@ export async function postText(url, text) {
   })
   return { ok: r.ok, status: r.status, body: await r.text() }
 }
+
+// Post a rich Discord Embed Card when target is a Discord webhook, falling back
+// cleanly to plain text on Lark webhooks (or if embed is omitted).
+export async function postDiscordEmbed(url, embed, fallbackText) {
+  if (isDiscordWebhook(url) && embed && typeof embed === 'object') {
+    const sep = url.includes('?') ? '&' : '?'
+    let last = { ok: true, status: 204, body: '' }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r = await fetch(url + sep + 'wait=true', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),
+      })
+      last = { ok: r.ok, status: r.status, body: await r.text() }
+      if (r.status !== 429) break
+      let wait = 1
+      try { wait = Number(JSON.parse(last.body).retry_after) || 1 } catch { /* keep 1s */ }
+      await new Promise(ok => setTimeout(ok, Math.min(wait, 5) * 1000))
+    }
+    return last
+  }
+  return postText(url, fallbackText)
+}

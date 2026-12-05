@@ -39,7 +39,7 @@
 //                                             storefront transactions, cash alerts and Front Store
 //                                             counts; Lark storefront is only used if it is unset)
 
-import { postText, storefrontWebhook } from './_lib/notify.js'
+import { postDiscordEmbed, postText, storefrontWebhook } from './_lib/notify.js'
 
 // Carrier → tracking URL template. Keep keys in sync with the dropdown in
 // PurchasedItems.jsx. "Other" / unknown carriers fall back to 17track which
@@ -398,8 +398,11 @@ async function handleStreamCountUndone(body, res) {
 // destination is different.
 async function handleStorefrontTransaction(body, res) {
   let text
-  try { text = buildMessage(body) }
-  catch (err) {
+  let embed = null
+  try {
+    text = buildMessage(body)
+    embed = buildStorefrontEmbed(body)
+  } catch (err) {
     console.error('[lark-notify] storefront_transaction: bad payload:', err)
     return res.status(400).json({ error: err.message || 'Invalid payload' })
   }
@@ -410,7 +413,7 @@ async function handleStorefrontTransaction(body, res) {
     return res.status(500).json({ error: 'No webhook configured (DISCORD_WEBHOOK_STOREFRONT / LARK_WEBHOOK_STOREFRONT / LARK_WEBHOOK_URL)' })
   }
   try {
-    const r = await postText(url, text)
+    const r = await postDiscordEmbed(url, embed, text)
     if (!r.ok) {
       console.error('[lark-notify] storefront_transaction: webhook non-OK:', r.status, r.body)
       return res.status(502).json({ error: 'Webhook failed', status: r.status, details: r.body })
@@ -1389,8 +1392,9 @@ function buildMessage(body) {
       const qty = Number(it.quantity) || 1
       const sub = (Number(it.price) || 0) * qty
       const qtyStr = qty > 1 ? ` ×${qty}` : ''
-      const name = it.name || it.description || 'Unknown'
-      lines.push(`${icon} ${name}${qtyStr} — $${sub.toFixed(2)}`)
+      const { cleanName, stockNote } = cleanStorefrontItem(it)
+      const flagStr = stockNote ? ` · ⚠️ ${stockNote}` : ''
+      lines.push(`${icon} ${cleanName}${qtyStr} — $${sub.toFixed(2)}${flagStr}`)
       const cu = certUrl(it.grading_company, it.cert_number)
       if (cu) lines.push(`   🔗 ${cu}`)
     }
@@ -2260,4 +2264,175 @@ function buildJpToUSShipment(body) {
   }
   lines.push(`Time: ${nowUtcStamp()}`)
   return lines.join('\n')
+}
+
+// Sanitize storefront item display names (strips verbose legacy flags and placeholder
+// "(Unknown Set (sheet import))" suffixes even from older cached browser tabs).
+export function cleanStorefrontItem(it) {
+  let raw = String(it?.name || it?.description || 'Unknown').trim()
+  let stockNote = String(it?.stock_note || '').trim()
+  if (/—\s*Front Store short,\s*comes out of Inventory if it has it/i.test(raw)) {
+    raw = raw.replace(/\s*—\s*Front Store short,\s*comes out of Inventory if it has it/gi, '').trim()
+    if (!stockNote) stockNote = 'Front Store short'
+  }
+  if (/—\s*NOT IN SYSTEM,\s*needs reconcile/i.test(raw)) {
+    raw = raw.replace(/\s*—\s*NOT IN SYSTEM,\s*needs reconcile/gi, '').trim()
+    if (!stockNote) stockNote = 'Not in system'
+  }
+  raw = raw.replace(/\s*\(\s*Unknown Set(?:\s*\([^)]*\))?\s*\)/gi, '').trim()
+  raw = raw.replace(/\s*\(\s*sheet import\s*\)/gi, '').trim()
+  raw = raw.replace(/\s{2,}/g, ' ')
+  return { cleanName: raw || 'Unknown', stockNote }
+}
+
+function escDiscordMd(s) {
+  return String(s || '').replace(/([\\*_~`[\]()<>|])/g, '\\$1')
+}
+
+// Build a compact, scannable Discord Embed Card for storefront transactions & cash alerts
+// (Gary 2026-12-04: "修整一下 并且改一下原来的note 然后note能不能做成卡片形式").
+export function buildStorefrontEmbed(body) {
+  const type = body?.type || ''
+  if (type === 'storefront_cash_alert') {
+    const amount = Number(body.cash_today) || 0
+    const cutoff = Number(body.threshold) || 1000
+    const safeDate = String(body.date || '').trim().slice(0, 32)
+    const desc = `Today's cash: **$${amount.toFixed(2)}**${safeDate ? ` (${escDiscordMd(safeDate)})` : ''}\nPlease come pick up excess drawer cash.`
+    return {
+      title: `💰 Cash Drawer Over $${cutoff.toLocaleString()}`.slice(0, 256),
+      color: 0xF59E0B,
+      description: desc.slice(0, 3800),
+      footer: { text: nowUtcStamp() },
+    }
+  }
+  if (type !== 'storefront_transaction') return null
+
+  const {
+    payment_method,
+    payment_split,
+    items = [],
+    total,
+    transaction_type = 'sale',
+    trade_in_value,
+    net_cash,
+  } = body
+  if (!Array.isArray(items) || items.length === 0) return null
+
+  const KIND_ICON = {
+    sealed: '📦', slab: '💎', single: '🎴',
+    slab_manual: '💎', single_manual: '🎴',
+  }
+  const paymentLabel = (Array.isArray(payment_split) && payment_split.length > 0)
+    ? payment_split.map(p => `${p.method || 'Unknown'} $${(Number(p.amount) || 0).toFixed(2)}`).join(' + ')
+    : (payment_method || '')
+  const pm = paymentLabel ? ` · ${paymentLabel}` : ''
+
+  let title
+  let color
+  if (transaction_type === 'trade') {
+    const nc = Number(net_cash) || 0
+    const abs = Math.abs(nc).toFixed(2)
+    const dir = nc > 0 ? `Net +$${abs}` : nc < 0 ? `Net -$${abs}` : 'Even Trade'
+    title = `🔄 Trade · ${dir}${pm}`
+    color = 0xA855F7
+  } else if (transaction_type === 'buy') {
+    const nc = Number(net_cash) || 0
+    title = `🤝 Buy · We Paid $${Math.abs(nc).toFixed(2)}${pm}`
+    color = 0x3B82F6
+  } else {
+    title = `🛍️ Sale · $${(Number(total) || 0).toFixed(2)}${pm}`
+    color = 0x22C55E
+  }
+
+  const orderedKinds = ['sealed', 'slab', 'single', 'slab_manual', 'single_manual']
+  const sortedItems = [...items].sort((a, b) => {
+    const ai = orderedKinds.indexOf(a.kind)
+    const bi = orderedKinds.indexOf(b.kind)
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
+  })
+
+  let unitsTotal = 0
+  let unitsPriced = 0
+  let mktValue = 0
+  let soldPriced = 0
+  let anyUnverified = false
+  let shortCount = 0
+  let notInSysCount = 0
+  const itemLines = []
+
+  for (const it of sortedItems) {
+    const icon = KIND_ICON[it.kind] || '•'
+    const qty = Number(it.quantity) || 1
+    const sub = (Number(it.price) || 0) * qty
+    unitsTotal += qty
+    const mk = it.market == null ? null : Number(it.market)
+    if (mk != null && Number.isFinite(mk) && mk > 0) {
+      mktValue += mk * qty
+      soldPriced += sub
+      unitsPriced += qty
+      if (it.market_verified === false) anyUnverified = true
+    }
+    const { cleanName, stockNote } = cleanStorefrontItem(it)
+    if (/front store short/i.test(stockNote)) shortCount += qty
+    else if (/not in system/i.test(stockNote)) notInSysCount += qty
+
+    const qtyStr = qty > 1 ? ` ×${qty}` : ''
+    const badge = stockNote ? ` · ⚠️ *${escDiscordMd(stockNote === 'Front Store short' ? 'FS short' : stockNote)}*` : ''
+    const rawCert = String(it.cert_number || '').trim()
+    const validCert = /^[A-Za-z0-9-]+$/.test(rawCert) ? rawCert : ''
+    const cu = validCert ? certUrl(it.grading_company, validCert) : null
+    const safeGrader = String(it.grading_company || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+    const certLink = cu ? ` ([${safeGrader || 'CERT'} #${validCert}](${cu}))` : ''
+    itemLines.push(`${icon} **${escDiscordMd(cleanName)}**${qtyStr}${certLink} — $${sub.toFixed(2)}${badge}`)
+  }
+
+  const MAX_SHOWN = 15
+  const descLines = itemLines.slice(0, MAX_SHOWN)
+  if (itemLines.length > MAX_SHOWN) {
+    descLines.push(`… +${itemLines.length - MAX_SHOWN} more item${itemLines.length - MAX_SHOWN === 1 ? '' : 's'}`)
+  }
+  let description = descLines.join('\n')
+  if (description.length > 3800) {
+    description = description.slice(0, 3780) + '\n…'
+  }
+
+  const fields = []
+  fields.push({ name: 'Items', value: `${unitsTotal} unit${unitsTotal === 1 ? '' : 's'}`, inline: true })
+
+  if (transaction_type === 'trade') {
+    const ti = Number(trade_in_value) || 0
+    fields.push({ name: 'Trade-In', value: `$${ti.toFixed(2)}`, inline: true })
+  }
+
+  if (transaction_type !== 'buy') {
+    if (unitsPriced > 0 && mktValue > 0) {
+      const pct = Math.round((soldPriced / mktValue) * 100)
+      const cov = unitsPriced === unitsTotal ? '' : ` (${unitsPriced}/${unitsTotal} priced)`
+      const cav = anyUnverified ? ' · unverified' : ''
+      fields.push({
+        name: 'vs Market',
+        value: `**${pct}%** ($${soldPriced.toFixed(0)} / $${mktValue.toFixed(0)})${cov}${cav}`,
+        inline: true,
+      })
+      if (transaction_type === 'sale' && pct < 80) color = 0xF59E0B
+    } else if (unitsTotal > 0) {
+      fields.push({ name: 'vs Market', value: 'No MP on file', inline: true })
+    }
+  }
+
+  const notes = []
+  if (shortCount > 0) notes.push(`⚠️ ${shortCount} Front Store short (auto-pull from Inventory / check stock)`)
+  if (notInSysCount > 0) notes.push(`⚠️ ${notInSysCount} not in system (needs reconcile)`)
+  if (notes.length > 0) {
+    fields.push({ name: 'Stock Note', value: notes.join('\n'), inline: false })
+    if (transaction_type === 'sale') color = 0xF59E0B
+  }
+
+  return {
+    title: title.slice(0, 256),
+    color,
+    description,
+    fields,
+    footer: { text: nowUtcStamp() },
+  }
 }
