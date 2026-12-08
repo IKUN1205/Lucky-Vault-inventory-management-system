@@ -21,6 +21,27 @@ export function storefrontWebhook() {
   return null
 }
 
+// Gary 2026-12-08: stream count messages also go to each room's Discord team channel
+// (#packheads-tiktok1, #rockets-tiktok2, #luckyvaultusteam-ebay1, #slabbiepatty-ebay2, #pokesino-ebay3).
+// One env var holds all of them as JSON: DISCORD_WEBHOOKS_STREAM =
+//   {"packheads": url, "rocketshq": url, "luckyvaultus": url, "slabbiepatty": url, "pokecasino": url}
+// Returns the room's Discord webhook URL, or null (unknown room, env unset or malformed, not a Discord URL).
+export function roomDiscordWebhook(roomName) {
+  if (!roomName) return null
+  let map
+  try { map = JSON.parse(process.env.DISCORD_WEBHOOKS_STREAM || '{}') } catch { return null }
+  if (!map || typeof map !== 'object') return null
+  const n = String(roomName).toLowerCase()
+  let key = null
+  if (n.includes('rocketshq') || n.includes('rockethq')) key = 'rocketshq'
+  else if (n.includes('packheads')) key = 'packheads'
+  else if (n.includes('luckyvault')) key = 'luckyvaultus'
+  else if (n.includes('slabbiepatty') || n.includes('slabbypatty')) key = 'slabbiepatty'
+  else if (n.includes('pokecasino') || n.includes('pokesino') || n.includes('whatnot')) key = 'pokecasino'
+  const url = key ? map[key] : null
+  return typeof url === 'string' && isDiscordWebhook(url) ? url : null
+}
+
 function splitForDiscord(text) {
   const out = []
   let cur = ''

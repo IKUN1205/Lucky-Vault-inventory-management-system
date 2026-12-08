@@ -28,6 +28,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { requireSession } from './_lib/session.js'
+import { postText, roomDiscordWebhook } from './_lib/notify.js'
 
 export const config = {
   // Inventory reversal in retract mode iterates over every item — still
@@ -338,6 +339,12 @@ export default async function handler(req, res) {
   const larkResults = []
   if (mainWebhook) larkResults.push({ target: 'main', ...(await sendLark(mainWebhook, text)) })
   if (roomWebhook) larkResults.push({ target: 'room', ...(await sendLark(roomWebhook, text)) })
+  // Gary 2026-12-08: the count also went to the room's Discord channel, so the void notice goes there too.
+  const discordRoom = roomDiscordWebhook(count.location?.name)
+  if (discordRoom && discordRoom !== roomWebhook) {
+    try { larkResults.push({ target: 'discord_room', ...(await postText(discordRoom, text)) }) }
+    catch (err) { larkResults.push({ target: 'discord_room', ok: false, error: String(err?.message || err) }) }
+  }
 
   return res.status(200).json({
     ok: true,

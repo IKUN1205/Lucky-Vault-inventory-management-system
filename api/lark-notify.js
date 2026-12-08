@@ -38,8 +38,11 @@
 //                                            (Gary 2026-11-30: replaces LARK_WEBHOOK_STOREFRONT for
 //                                             storefront transactions, cash alerts and Front Store
 //                                             counts; Lark storefront is only used if it is unset)
+//   DISCORD_WEBHOOKS_STREAM                → JSON map of room → Discord team-server room channel
+//                                            (Gary 2026-12-08: stream counts / undo / delete also go
+//                                             there, on top of the Lark room group; see _lib/notify.js)
 
-import { postDiscordEmbed, postText, storefrontWebhook } from './_lib/notify.js'
+import { postDiscordEmbed, postText, roomDiscordWebhook, storefrontWebhook } from './_lib/notify.js'
 
 // Carrier → tracking URL template. Keep keys in sync with the dropdown in
 // PurchasedItems.jsx. "Other" / unknown carriers fall back to 17track which
@@ -334,6 +337,15 @@ async function handleStreamCount(body, res) {
       text: buildStreamCountDetailed(body)
     })
   }
+  // Gary 2026-12-08: the detailed count also goes to the room's Discord team channel.
+  const discordRoom = roomDiscordWebhook(body.roomName)
+  if (discordRoom && discordRoom !== roomWebhook) {
+    sends.push({
+      target: 'discord_room',
+      url: discordRoom,
+      text: buildStreamCountDetailed(body)
+    })
+  }
 
   if (sends.length === 0) {
     console.error('[lark-notify] stream_count: no webhooks configured', body.roomName)
@@ -368,6 +380,8 @@ async function handleStreamCountUndone(body, res) {
   const sends = []
   if (mainWebhook) sends.push({ target: 'main', url: mainWebhook, text })
   if (roomWebhook) sends.push({ target: 'room', url: roomWebhook, text })
+  const discordRoom = roomDiscordWebhook(body.roomName)
+  if (discordRoom && discordRoom !== roomWebhook) sends.push({ target: 'discord_room', url: discordRoom, text })
 
   if (sends.length === 0) {
     console.error('[lark-notify] stream_count_undone: no webhooks configured', body.roomName)
