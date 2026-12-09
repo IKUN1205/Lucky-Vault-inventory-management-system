@@ -8,7 +8,7 @@ import { DECISION_LABEL, REASON_LABEL, batchSummary, planScan, variantLabel } fr
 import { PutAway } from './StockCheck'
 
 // Will 2026-11-26 (D-20261126-02): a Roca batch with labels goes to Kevin. When he is done, every label is scanned here as
-// Grading (he keeps it) or Stock (goes into TCGplayer Singles, zone Unsorted). This page only records; the stock cards are put
+// Grading (he keeps it) or Stock (goes into TCGplayer Singles, zone = the batch name, D-20261203-14). This page only records; the stock cards are put
 // into inventory afterwards by the intake script (row merge, cost = market x 80%). Finish takes the batch off the list; cards
 // not scanned and scans that match nothing stay on the batch's record so they can be looked into.
 
@@ -41,7 +41,7 @@ export default function Grading() {
   const [choose, setChoose] = useState(null)     // { id, options, decision, resolve }
   const [last, setLast] = useState([])           // this screen's scans, newest first: { seq?, extraId?, id, decision, name, failed? }
   const [filter, setFilter] = useState('all')
-  const [tab, setTab] = useState('scan')            // Will 11/26: 'scan' a batch, or 'zones' = Unsorted -> each zone (was Put Away on Stock Check)
+  const [tab, setTab] = useState('scan')            // Will 11/26: 'scan' a batch, or 'zones' = a batch in stock -> each zone (Will 12/09; was Unsorted -> zones)
   const [finishing, setFinishing] = useState(false)   // Codex 11/26: no new scans once Finish is confirmed
   const inputRef = useRef(null)
   // Codex 11/26: scans are queued and saved one after another from these refs, so a slow save never drops the next scan and a
@@ -220,20 +220,20 @@ export default function Grading() {
       <div>
         <h1 className="text-2xl font-bold text-white flex items-center gap-2"><ScanLine size={22} /> Grading</h1>
         <p className="text-sm text-gray-400 mt-1">
-          Roca batch back from Kevin: scan each label as <b>Grading</b> (Kevin keeps it) or <b>Stock</b> (goes into TCGplayer Singles, zone Unsorted).
+          Roca batch back from Kevin: scan each label as <b>Grading</b> (Kevin keeps it) or <b>Stock</b> (goes into TCGplayer Singles, zone = this batch's name).
           Stock cards are put into inventory after you finish the batch. 扫完点 Finish，这一批就从列表里拿掉。
         </p>
       </div>
 
       <div className="flex gap-2">
-        {[['scan', 'Scan batch / 扫批次'], ['zones', 'Unsorted → zones / 放分区']].map(([k, l]) => (
+        {[['scan', 'Scan batch / 扫批次'], ['zones', 'Grading batch → zones / 批次放分区']].map(([k, l]) => (
           <button key={k} type="button" onClick={() => setTab(k)} disabled={k === 'zones' && (pending > 0 || !!choose)}
             className={`px-4 py-2 rounded font-semibold ${tab === k ? 'bg-vault-gold text-black' : 'bg-vault-dark text-gray-300 border border-gray-600'}`}>{l}</button>
         ))}
       </div>
 
       {/* Codex 11/26: kept mounted while hidden, so its queued writes, prompts and Undo survive a tab switch */}
-      <div className={tab === 'zones' ? '' : 'hidden'}><PutAway addToast={addToast} user={user} source="unsorted" /></div>
+      <div className={tab === 'zones' ? '' : 'hidden'}><PutAway addToast={addToast} user={user} source="batch" /></div>
 
       {tab === 'scan' && (<>
       <div className="card p-4 flex flex-wrap items-end gap-4">

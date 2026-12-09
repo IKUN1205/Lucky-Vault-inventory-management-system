@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Layers, Loader2, RefreshCw } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { ToastContainer, useToast } from '../components/Toast'
-import { STOCK_BRANDS, UNSORTED, ZONES, ZONE_GROUPS, dayOf, zoneLabel } from '../lib/stockCheck'
+import { STOCK_BRANDS, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, zoneLabel } from '../lib/stockCheck'
 
 // Singles Inventory (Gary 2026-11-05「每个分区的库和门店的库list ... 给他一个singles view inventory 做在stockcheck 下面」). Read only.
 // A zone lists what its last scan recorded: a sale does not change that until the next scan, so each line also shows the stock now.
@@ -81,6 +81,7 @@ export default function SinglesView() {
     for (const l of data.ledger) {
       const id = String(l.tcg_id)
       inZones.set(id, (inZones.get(id) || 0) + (Number(l.qty) || 0))
+      if (!out.has(l.zone) && isBatchZone(l.zone)) out.set(l.zone, [])
       if (out.has(l.zone)) out.get(l.zone).push({ ...data.cards.get(id), here: Number(l.qty) || 0, at: l.scanned_at })
     }
     for (const c of data.cards.values()) {
@@ -133,6 +134,12 @@ export default function SinglesView() {
           {tile(UNSORTED, 'Unsorted', 'min-w-[90px]')}
           {tile(NO_ZONE, 'No zone / 没分区', 'min-w-[110px]')}
         </div>
+        {[...lists.keys()].some(isBatchZone) && (
+          <div className="mb-2">
+            <div className="text-xs font-semibold text-vault-gold mb-1">Grading batches, not in a zone yet / 批次，还没放分区</div>
+            <div className="flex flex-wrap gap-2">{[...lists.keys()].filter(isBatchZone).sort().map(z => tile(z, z, 'min-w-[110px]'))}</div>
+          </div>
+        )}
         {ZONE_GROUPS.map(g => (
           <div key={g.name} className="mb-2">
             <div className="text-xs font-semibold text-vault-gold mb-1">{g.name}</div>
@@ -158,12 +165,12 @@ export default function SinglesView() {
                 <th className="py-1 pr-3 font-medium text-right">Here</th>
                 <th className="py-1 pr-3 font-medium text-right">后面</th>
                 <th className="py-1 pr-3 font-medium text-right">门店</th>
-                {ZONES.includes(picked) || picked === UNSORTED ? <th className="py-1 font-medium">Scanned</th> : null}
+                {ZONES.includes(picked) || picked === UNSORTED || isBatchZone(picked) ? <th className="py-1 font-medium">Scanned</th> : null}
               </tr>
             </thead>
             <tbody>
               {shown.map(l => {
-                const zoneList = ZONES.includes(picked) || picked === UNSORTED
+                const zoneList = ZONES.includes(picked) || picked === UNSORTED || isBatchZone(picked)
                 const gone = zoneList && (l.inv || 0) === 0
                 return (
                   <tr key={l.id} className="border-t border-vault-border/40" data-testid={gone ? 'row-gone' : 'row'}>

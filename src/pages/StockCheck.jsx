@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, MapPin, Play, ScanLine, Search } f
 import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
-import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBigZone, isOverLimit, labelId, loweredShare, planZoneSubmit, resultCsv, zoneLabel, zoneMax, zoneState } from '../lib/stockCheck'
+import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, labelId, loweredShare, planZoneSubmit, resultCsv, zoneLabel, zoneMax, zoneState } from '../lib/stockCheck'
 
 // Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..J5, the game zones and Unsorted. Store: one big zone.
 // Where he scans a card is where the system says it is. He can submit the zones he has finished at any time:
@@ -1095,9 +1095,11 @@ const changeZoneQty = (zone, id, delta, userId) => changeZoneQtyAt(INVENTORY_ROO
 // take the Enter of the next scan as its answer.
 
 // Will 11/26 (D-20261126-04): two places. Stock Check: source 'unknown' = a copy not recorded in Unsorted. Grading page: source
-// 'unsorted' = a copy recorded in Unsorted goes into a zone. Each refuses the other's copies, so one card is never in two places.
+// 'batch' (Will 12/09) = a copy recorded in the chosen Grading batch, or in Unsorted (cards from before), goes into a zone.
+// Each refuses the other's copies, so one card is never in two places. A line's fromZone = the record the copy comes out of, or null.
 export function PutAway({ addToast, user, source = 'unknown' }) {
   const [zone, setZone] = useState('')
+  const [batch, setBatch] = useState('')      // Grading page: the batch (or Unsorted) the cards are taken from
   const [code, setCode] = useState('')
   const [held, setHeld] = useState(null)      // copies recorded in the chosen zone
   // Codex 11/26: cards waiting for "from Unsorted or unknown?" are kept in this browser, so going to another page does not lose them.
@@ -1158,12 +1160,12 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
     .insert({ single_id: rowId, event_type: 'updated', summary, payload: { put_away: true, ...payload }, acted_by_id: user?.id || null })
     .then(({ error }) => { if (error) console.warn('[put away] audit failed', error) })
 
-  // The copy goes in, and comes out of Unsorted if it was recorded there.
-  const addToZone = async (z, id, rowId, fromUnsorted) => {
+  // The copy goes in, and comes out of the batch or Unsorted if it was recorded there.
+  const addToZone = async (z, id, rowId, fromZone) => {
     await changeZoneQty(z, id, 1, user?.id)
-    if (fromUnsorted) {
+    if (fromZone) {
       try {
-        await changeZoneQty(UNSORTED, id, -1, user?.id)
+        await changeZoneQty(fromZone, id, -1, user?.id)
       } catch (err) {
         try {
           await changeZoneQty(z, id, -1, user?.id)
@@ -1173,7 +1175,7 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
         throw err
       }
     }
-    await audit(rowId, `Put away: +1 in ${z}${fromUnsorted ? ' from Unsorted' : ''}. Stock unchanged.`, { zone: z, from: fromUnsorted ? UNSORTED : null })
+    await audit(rowId, `Put away: +1 in ${z}${fromZone ? ` from ${fromZone}` : ''}. Stock unchanged.`, { zone: z, from: fromZone || null })
   }
 
   // A submit replaces its zones, so nothing is written here while a count of the room is open.
@@ -1185,8 +1187,8 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
   const COUNT_OPEN = 'A count of Inventory is open: scan it there instead, a submit would replace this. / 后面正在核对，请在核对里扫'
 
   // yes: the person has said there is one more copy. Every check still runs again, on the numbers as they are now.
-  // from: 'scan' = Stock Check, just scanned; 'unsorted' / 'unknown' = what the person said at Submit (or the Grading page).
-  const checkAndAdd = async (key, z, id, yes = false, from = source === 'unsorted' ? 'unsorted' : 'scan') => {
+  // from: 'scan' = Stock Check, just scanned; 'unknown' = said at Submit; a zone name = take it out of there (Unsorted said at Submit, or the batch chosen on the Grading page).
+  const checkAndAdd = async (key, z, id, yes = false, from = 'scan') => {
     const set = (patch) => setLines(ls => ls.map(l => (l.key === key ? { ...l, ...patch } : l)))
     let info = {}
     try {
@@ -1208,26 +1210,33 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
       const unsorted = records.some(r => r.zone === UNSORTED && r.qty > 0)
       // Will 11/26: the Grading page takes only a copy recorded in Unsorted. On Stock Check a card that Unsorted also holds waits,
       // and at Submit the person says whether it came from Unsorted or from somewhere unknown; other cards go in as unknown.
-      const fromU = from === 'unsorted'
-      info = { name: cardName(here[0]), rowId: here[0].id, fromUnsorted: fromU, from }
-      if (fromU && !unsorted) {
-        if (source === 'unsorted') set({ ...info, state: 'refused', note: 'Not in Unsorted: put it away on Stock Check. / 不在 Unsorted，请到 Stock Check 的 Put Away 放' })
-        else set({ ...info, from: 'scan', fromUnsorted: false, state: 'pending', note: 'Unsorted has no copy of it now: choose unknown. / Unsorted 里已经没有了，请选来源未知' })
+      const fromZone = from === 'scan' || from === 'unknown' ? null : from
+      info = { name: cardName(here[0]), rowId: here[0].id, fromZone, from }
+      if (fromZone && !records.some(r => r.zone === fromZone && r.qty > 0)) {
+        const other = records.filter(r => r.qty > 0).map(r => `${zoneLabel(r.zone)}×${r.qty}`).join(' ')
+        if (source === 'batch') set({ ...info, state: 'refused', note: `Not in ${zoneLabel(fromZone)}. Recorded in: ${other || 'no zone'}. / 不在 ${zoneLabel(fromZone)} 里，记录在：${other || '没有分区'}` })
+        else set({ ...info, from: 'scan', fromZone: null, state: 'pending', note: 'Unsorted has no copy of it now: choose unknown. / Unsorted 里已经没有了，请选来源未知' })
         return
       }
-      if (from === 'scan' && unsorted) { set({ ...info, fromUnsorted: false, state: 'pending', note: 'Unsorted has it too: asked at Submit. / Unsorted 里也有，提交时问' }); return }
-      const noRoom = !fromU && inZones >= stock
+      const inBatch = records.filter(r => isBatchZone(r.zone) && r.qty > 0).map(r => r.zone)
+      if (source !== 'batch' && !fromZone && inBatch.length) {
+        set({ ...info, state: 'refused', note: `Recorded in batch ${inBatch.join(', ')}: move it on the Grading page. / 记在批次 ${inBatch.join('、')} 里，请到 Grading 页放分区` })
+        return
+      }
+      if (from === 'scan' && unsorted) { set({ ...info, fromZone: null, state: 'pending', note: 'Unsorted has it too: asked at Submit. / Unsorted 里也有，提交时问' }); return }
+      const noRoom = !fromZone && inZones >= stock
       if (noRoom && !yes) {
         const list = records.map(r => `${zoneLabel(r.zone)}×${r.qty}`).join(' ')
         set({ ...info, state: 'ask', note: `Stock ${stock}, and the zones already hold ${inZones}: ${list}. Another copy? / 账上 ${stock} 张，分区里已经有 ${inZones} 张，还有一张吗？` })
         return
       }
       if (await countOpen()) { set({ state: 'refused', note: COUNT_OPEN }); return }
-      await addToZone(z, id, here[0].id, fromU)
+      await addToZone(z, id, here[0].id, fromZone)
       set({ ...info, state: 'added', at: Date.now(), note: noRoom ? 'zones now hold more than stock / 分区张数比账上多' : '' })
       refreshHeld(z).catch(() => {})    // the writes are done: only the count on the page is late
+      if (fromZone) refreshHeld(fromZone).catch(() => {})
     } catch (err) {
-      if (err.inBoth) set({ ...info, fromUnsorted: false, state: 'added', at: Date.now(), note: `This copy is now in both ${zoneLabel(z)} and Unsorted (${err.message}). Undo takes it out of ${zoneLabel(z)}. / 这张同时记在 ${zoneLabel(z)} 和 Unsorted，撤销会从 ${zoneLabel(z)} 去掉` })
+      if (err.inBoth) set({ ...info, fromZone: null, state: 'added', at: Date.now(), note: `This copy is now in both ${zoneLabel(z)} and ${zoneLabel(info.fromZone)} (${err.message}). Undo takes it out of ${zoneLabel(z)}. / 这张同时记在 ${zoneLabel(z)} 和 ${zoneLabel(info.fromZone)}，撤销会从 ${zoneLabel(z)} 去掉` })
       else set({ state: 'refused', note: `${err.message || err}. / 没加上` })
     }
   }
@@ -1240,10 +1249,10 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
   const onScan = () => {
     const id = labelId(code)
     setCode('')
-    if (!id || !zone) return
+    if (!id || !zone || (source === 'batch' && !batch)) return
     const key = ++seq.current
     setLines(ls => [{ key, zone, id, name: '', state: 'working', note: '' }, ...ls].filter((l, i) => i < 100 || ['pending', 'working', 'ask'].includes(l.state)))
-    run(() => checkAndAdd(key, zone, id))
+    run(() => checkAndAdd(key, zone, id, false, source === 'batch' ? batch : 'scan'))
     inputRef.current?.focus()
   }
 
@@ -1288,22 +1297,42 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
         if (await countOpen()) { setLine(l.key, { state: 'added', note: COUNT_OPEN }); return }
         if (await countSince(l.at, INVENTORY_ROOM)) { setLine(l.key, { state: 'added', noUndo: true, note: 'A count ran since: its numbers stand, undo no longer applies. / 之后核对过，以核对为准，不能撤销' }); return }
         if (!zoneDone) { await changeZoneQty(l.zone, l.id, -1, user?.id); zoneDone = true }
-        if (l.fromUnsorted) await changeZoneQty(UNSORTED, l.id, 1, user?.id)
-        await audit(l.rowId, `Put away undone: -1 in ${l.zone}${l.fromUnsorted ? ' back to Unsorted' : ''}. Stock unchanged.`, { zone: l.zone, undo: true })
+        if (l.fromZone) await changeZoneQty(l.fromZone, l.id, 1, user?.id)
+        await audit(l.rowId, `Put away undone: -1 in ${l.zone}${l.fromZone ? ` back to ${l.fromZone}` : ''}. Stock unchanged.`, { zone: l.zone, undo: true })
         setLine(l.key, { state: 'undone', note: '' })
         refreshHeld(l.zone).catch(() => {})
+        if (l.fromZone) refreshHeld(l.fromZone).catch(() => {})
       } catch (err) {
-        setLine(l.key, { state: 'added', zoneDone, note: zoneDone ? `Out of ${zoneLabel(l.zone)}, not yet back in Unsorted (${err.message || err}). Press Undo again. / 已从 ${zoneLabel(l.zone)} 去掉，还没回到 Unsorted，再按一次撤销` : `Undo failed: ${err.message || err}. / 撤销失败` })
+        setLine(l.key, { state: 'added', zoneDone, note: zoneDone ? `Out of ${zoneLabel(l.zone)}, not yet back in ${zoneLabel(l.fromZone)} (${err.message || err}). Press Undo again. / 已从 ${zoneLabel(l.zone)} 去掉，还没回到 ${zoneLabel(l.fromZone)}，再按一次撤销` : `Undo failed: ${err.message || err}. / 撤销失败` })
       }
     })
   }
 
+  // The batches with copies waiting, the chosen one even when it just ran empty, and Unsorted while it holds cards.
+  const froms = source === 'batch' ? [...new Set([...(heldAll ? [...heldAll.keys()].filter(z => isBatchZone(z) && heldAll.get(z) > 0) : []), ...(batch && batch !== UNSORTED ? [batch] : [])])].sort()
+    .concat((heldAll?.get(UNSORTED) || 0) > 0 || batch === UNSORTED ? [UNSORTED] : []) : []
   const label = { working: 'checking', added: 'added', refused: 'not added', ask: 'needs you', undone: 'undone', pending: 'waiting' }
   const color = { working: 'text-gray-400', added: 'text-green-400', refused: 'text-red-400', ask: 'text-vault-gold', undone: 'text-gray-500', pending: 'text-vault-gold' }
   return (
     <div className="card mb-4" data-testid="put-away">
-      <div className="text-sm font-semibold text-white">{source === 'unsorted' ? 'Unsorted → zone / 从 Unsorted 放进分区' : 'Put cards in a zone (not from Unsorted) / 往分区放卡（来源未知）'}</div>
+      <div className="text-sm font-semibold text-white">{source === 'batch' ? 'Grading batch → zone / 从批次放进分区' : 'Put cards in a zone (not from Unsorted) / 往分区放卡（来源未知）'}</div>
       <div className="text-xs text-gray-400 mt-0.5">Adds to one zone, no need to scan the whole zone. Stock does not change. / 只加这一个分区，不用整区重扫，库存数不变。</div>
+      {source === 'batch' && (
+        <div className="mt-2 text-xs text-gray-400" data-testid="put-away-batch">
+          1. Batch the cards are from / 卡是哪一批的
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {froms.map(b => (
+              <button key={b} type="button" onClick={() => { setBatch(b); setTimeout(() => inputRef.current?.focus(), 20) }}
+                className={`px-3 py-1.5 rounded border text-sm ${batch === b ? 'border-vault-gold bg-vault-gold/20 text-white font-semibold' : 'border-vault-border text-gray-300 hover:border-vault-gold/50'}`}>
+                {b === UNSORTED ? 'Unsorted (older cards / 以前的)' : b} <span className="opacity-70">{heldAll?.get(b) || 0}</span>
+              </button>
+            ))}
+            {heldAll && !froms.length && <span>No batch in stock is waiting for a zone. / 没有等着放分区的批次</span>}
+            <button type="button" onClick={loadAll} className="px-2 py-1 border border-vault-border text-gray-400 rounded">Refresh</button>
+          </div>
+          <div className="mt-2">2. Zone, then scan / 选分区，再扫卡</div>
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap items-stretch gap-2">
         {zone && !picking && (
           <button type="button" onClick={() => { setPicking(true); loadAll() }} data-testid="put-away-zone" className="text-sm py-1.5 px-3 rounded-md border border-vault-gold bg-vault-gold/20 text-white font-semibold">
@@ -1314,10 +1343,10 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
           ref={inputRef}
           type="text"
           value={code}
-          disabled={!zone}
+          disabled={!zone || (source === 'batch' && !batch)}
           onChange={(e) => setCode(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onScan() } }}
-          placeholder={zone ? `Scan into ${zoneLabel(zone)} / 扫进 ${zoneLabel(zone)}` : 'Choose a zone first / 先选分区'}
+          placeholder={source === 'batch' && !batch ? 'Choose a batch first / 先选批次' : zone ? `Scan into ${zoneLabel(zone)} / 扫进 ${zoneLabel(zone)}` : 'Choose a zone first / 先选分区'}
           className="flex-1 min-w-[180px] px-3 py-2 text-sm disabled:opacity-60"
         />
         {zone && <span className="self-center text-xs text-gray-400" data-testid="put-away-held">{held?.zone === zone ? `${held.n}/${zoneMax(zone)}` : ''} {working > 0 && <Loader2 size={12} className="inline animate-spin" />}</span>}
@@ -1361,7 +1390,7 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
               <div className="text-gray-200 font-semibold">Did these come from Unsorted? / 这些卡是从 Unsorted 拿来的吗？</div>
               <div className="text-gray-400">From Unsorted: Unsorted −1, zone +1. Unknown: zone +1 only. / 从 Unsorted：Unsorted 减 1、分区加 1；来源未知：只加分区</div>
               <div className="mt-1 flex flex-wrap gap-2">
-                <button type="button" onClick={() => decide(waiting, 'unsorted')} className="px-2 py-0.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded font-semibold">All from Unsorted / 全部从 Unsorted</button>
+                <button type="button" onClick={() => decide(waiting, UNSORTED)} className="px-2 py-0.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded font-semibold">All from Unsorted / 全部从 Unsorted</button>
                 <button type="button" onClick={() => decide(waiting, 'unknown')} className="px-2 py-0.5 border border-vault-border text-gray-300 rounded">All unknown / 全部来源未知</button>
               </div>
               {waiting.map(l => (
@@ -1369,7 +1398,7 @@ export function PutAway({ addToast, user, source = 'unknown' }) {
                   <span className="font-semibold text-vault-gold">{zoneLabel(l.zone)}</span>
                   <span className="font-mono text-gray-400">{l.id}</span>
                   <span className="flex-1 min-w-0 text-gray-200">{l.name}</span>
-                  <button type="button" onClick={() => decide([l], 'unsorted')} className="px-2 py-0.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded">From Unsorted / 从 Unsorted</button>
+                  <button type="button" onClick={() => decide([l], UNSORTED)} className="px-2 py-0.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded">From Unsorted / 从 Unsorted</button>
                   <button type="button" onClick={() => decide([l], 'unknown')} className="px-2 py-0.5 border border-vault-border text-gray-300 rounded">Unknown / 来源未知</button>
                   <button type="button" onClick={() => setLine(l.key, { state: 'refused', note: 'skipped / 没加' })} className="px-2 py-0.5 border border-vault-border text-gray-400 rounded">Skip</button>
                 </div>

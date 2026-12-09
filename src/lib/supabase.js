@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { isLedgerRoomName } from './countRooms.js'
 import { isBreakableBox, packSiblingRows, pinnedPackIds } from './countSiblings.js'
 import { postJson } from './apiSession.js'
-import { STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, labelId } from './stockCheck.js'
+import { STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, isBatchZone, labelId, zoneRank } from './stockCheck.js'
 
 // No fallback project. Until 2026-10-02 a missing env var silently fell back to the OLD project (dqreqevbjszercgackuc,
 // retired by the 9/12 switch), so a build or a local dev server without the variables wrote the company's counts into a
@@ -2144,7 +2144,7 @@ export const markSingleAsSold = async (id, saleData, { zoneLater = false } = {})
 
 // Will 2026-11-16「门店卖卡要改分区记录 但是stock check是double check」: a sale out of the Front Store takes its copies off the store's zone
 // record too. Will 2026-11-26 (T1113-07, option 2「少卖比超售好多了」): a sale out of Inventory does too, from the front zone the same way
-// as a move (small zones in order, then Unsorted); which zone the copy really left is not known, the next count corrects it.
+// as a move (small zones in order, then Grading batches, then Unsorted); which zone the copy really left is not known, the next count corrects it.
 // While a count of that room is open nothing changes here: that count decides. Never fails the sale: the next scan corrects it.
 const _storeSaleZone = async (row, qty, userId) => {
   try {
@@ -2155,14 +2155,14 @@ const _storeSaleZone = async (row, qty, userId) => {
       .eq('location_id', row.location_id).eq('status', 'open').limit(1)
     if (openErr) throw openErr
     if (open?.length) return
-    const order = front ? [STORE_ZONE] : [...ZONES, UNSORTED]
+    const ours = (z) => (front ? z === STORE_ZONE : ZONES.includes(z) || isBatchZone(z) || z === UNSORTED)
     let left = qty
     for (let pass = 0; pass < 6 && left > 0; pass++) {   // another sale took from a zone meanwhile: read again and go on (Codex 11/26)
       const { data: held, error } = await supabase.from('stock_zone_qty').select('zone, qty')
         .eq('location_id', row.location_id).eq('tcg_id', row.tcg_id)
       if (error) throw error
       let changed = false
-      for (const h of (held || []).filter(h => order.includes(h.zone)).sort((x, y) => order.indexOf(x.zone) - order.indexOf(y.zone))) {
+      for (const h of (held || []).filter(h => ours(h.zone)).sort((x, y) => zoneRank(x.zone) - zoneRank(y.zone) || x.zone.localeCompare(y.zone))) {
         const take = Math.min(left, Number(h.qty) || 0)
         if (take > 0) {
           try { await changeZoneQtyAt(row.location_id, h.zone, row.tcg_id, -take, userId); left -= take }
@@ -2445,9 +2445,8 @@ const _moveZones = async ({ tcgId, fromLocationId, toLocationId, qty, userId, br
     const { data: held, error: heldErr } = await supabase.from('stock_zone_qty').select('zone, qty')
       .eq('location_id', fromLocationId).eq('tcg_id', tcgId)
     if (heldErr) throw heldErr
-    const order = [...ZONES, UNSORTED, STORE_ZONE]
     let left = qty
-    for (const h of [...(held || [])].sort((a, b) => order.indexOf(a.zone) - order.indexOf(b.zone))) {
+    for (const h of [...(held || [])].sort((a, b) => zoneRank(a.zone) - zoneRank(b.zone) || a.zone.localeCompare(b.zone))) {
       for (let i = 0; i < h.qty && left > 0; i++) {
         await changeZoneQtyAt(fromLocationId, h.zone, tcgId, -1, userId)
         taken.push(h.zone)

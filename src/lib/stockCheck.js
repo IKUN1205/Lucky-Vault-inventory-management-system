@@ -41,6 +41,14 @@ export function zoneState({ done, scanned, held }) {
   return (scanned || 0) > 0 || (held || 0) > 0 ? 'todo' : 'empty'
 }
 // The same names the database lets in: stock_check_scans.zone and stock_zone_qty.zone (scripts/stock_zones_games_migration.sql).
+// Will 12/03 + 12/09 (D-20261203-14): a Grading batch taken into stock is a zone of its own, named as the batch ('11/24 part1'), until its
+// cards are moved to their real zones on the Grading page. Only stock_zone_qty lets these in (scripts/stock_zones_batch_migration.sql): a batch
+// is never counted on Stock Check. A batch name has a date in it; no real zone has a slash.
+export const BATCH_ZONE_PATTERN = '^[A-Za-z0-9 ._-]*[0-9]{1,2}/[0-9]{1,2}[A-Za-z0-9 ._-]*$'
+export const BATCH_ZONE_LENGTH = 40
+export const isBatchZone = (z) => !!z && z.length <= BATCH_ZONE_LENGTH && new RegExp(BATCH_ZONE_PATTERN).test(z)
+// The order copies leave by a sale or a move: small zones, then batches, then Unsorted, then the store.
+export const zoneRank = (z) => { const i = ZONES.indexOf(z); return i >= 0 ? i : ZONES.length + (isBatchZone(z) ? 0 : z === UNSORTED ? 1 : 2) }
 export const ZONE_PATTERN = '^([A-J][1-5]|DB[1-5]|(BLU|PUR|RED|GRN|YEL|BLK|LD|JPOP)[1-5]|Unsorted|Store)$'
 // The games John checks. Gary 11/04 set Pokemon only; Will 11/11 added the two games that got zones.
 export const STOCK_BRANDS = ['Pokemon', 'One Piece', 'Dragon Ball Fusion World']
@@ -86,6 +94,7 @@ export function planZoneSubmit({ submit, scans, ledger, rows, names = new Map(),
   const scanOf = new Map()       // id -> { zone: qty } of the submitted zones
   const oldOf = new Map()        // id -> { zone: { qty, at } } of the submitted zones
   const othersOf = new Map()     // id -> copies in zones not in this submit
+  const batchOf = new Map()      // id -> [{ zone, qty, at }] of grading batches: never counted themselves
   for (const [k, q] of scans) {
     const [z, id] = split(k)
     if (!submit.has(z) || q <= 0) continue
@@ -99,6 +108,7 @@ export function planZoneSubmit({ submit, scans, ledger, rows, names = new Map(),
       oldOf.get(id)[z] = v
     } else {
       othersOf.set(id, (othersOf.get(id) || 0) + (Number(v.qty) || 0))
+      if (isBatchZone(z)) batchOf.set(id, [...(batchOf.get(id) || []), { zone: z, qty: Number(v.qty) || 0, at: v.at }])
     }
   }
   const sum = (o, f) => Object.values(o || {}).reduce((s, v) => s + f(v), 0)
@@ -132,6 +142,20 @@ export function planZoneSubmit({ submit, scans, ledger, rows, names = new Map(),
     const doubt = recentlySold.has(id) ? `sold in the last ${RECENT_SALE_DAYS} days or this round: the extra copy may be waiting to ship`
       : movedIds.has(id) ? 'moved between rooms during this round: scan it again' : null
     if (to > now && doubt && d === 0) to = now
+    // A batch card put on the shelf without the Grading page: counted here and still recorded in its batch. The copies counted plus
+    // the batch cannot be more than stock, so the rest leaves the batch. Other zones are left out: a copy may have come from one not
+    // submitted yet. After a sale or a move the counted copy may be the one leaving, so nothing is taken then.
+    if (newZ > 0 && !doubt) {
+      const batches = batchOf.get(id) || []
+      let over = newZ + batches.reduce((s, b) => s + b.qty, 0) - to
+      for (const b of batches) {
+        const take = Math.min(b.qty, over)
+        if (take <= 0) continue
+        over -= take
+        plan.changes.set(id, [...(plan.changes.get(id) || []), { zone: b.zone, qty: b.qty - take, at: b.at }])
+        othersOf.set(id, othersOf.get(id) - take)
+      }
+    }
     if (to === now) {
       if (d > 0) plan.filled++
       else if (d < 0) plan.soldOk++
