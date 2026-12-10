@@ -44,7 +44,7 @@ export function zoneState({ done, scanned, held }) {
 // Will 12/03 + 12/09 (D-20261203-14): a Grading batch taken into stock is a zone of its own, named as the batch ('11/24 part1'), until its
 // cards are moved to their real zones on the Grading page. Only stock_zone_qty lets these in (scripts/stock_zones_batch_migration.sql): a batch
 // is never counted on Stock Check. A batch name has a date in it; no real zone has a slash.
-export const BATCH_ZONE_PATTERN = '^[A-Za-z0-9 ._-]*[0-9]{1,2}/[0-9]{1,2}[A-Za-z0-9 ._-]*$'
+export const BATCH_ZONE_PATTERN = '^[A-Za-z0-9 ./_-]*[0-9]{1,2}/[0-9]{1,2}[A-Za-z0-9 ./_-]*$'
 export const BATCH_ZONE_LENGTH = 40
 export const isBatchZone = (z) => !!z && z.length <= BATCH_ZONE_LENGTH && new RegExp(BATCH_ZONE_PATTERN).test(z)
 // The order copies leave by a sale or a move: small zones, then batches, then Unsorted, then the store.

@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { ZONES, UNSORTED, STORE_ZONE, BATCH_ZONE_PATTERN, isBatchZone, zoneRank, planZoneSubmit } from '../src/lib/stockCheck.js'
 let fail = 0
 const ok = (n, c) => { if (!c) { fail++; console.log('FAIL', n) } }
-for (const b of ['11/19 pokemon', '11/23 PART1', '11/23 part 6', '11/24 part1', 'redo batch 11/27', '11/30 Part 1', '11/30', '12/4', 'redo 12/3 pt.1']) ok(b, isBatchZone(b))
+for (const b of ['11/19 pokemon', '11/23 PART1', '11/23 part 6', '11/24 part1', 'redo batch 11/27', '11/30 Part 1', '11/30', '12/4', '12/5-12/9 buys', 'redo 12/3 pt.1']) ok(b, isBatchZone(b))
 for (const z of [...ZONES, UNSORTED, STORE_ZONE, '', null, 'part 6', 'x'.repeat(40) + '12/4', "12/4'"]) ok(`not a batch: ${z}`, !isBatchZone(z))
 ok('order', [STORE_ZONE, UNSORTED, '12/4', 'JPOP5', 'A1'].sort((a, b) => zoneRank(a) - zoneRank(b)).join() === 'A1,JPOP5,12/4,Unsorted,Store')
 ok('migration carries the pattern', readFileSync(new URL('../scripts/stock_zones_batch_migration.sql', import.meta.url), 'utf8').includes(BATCH_ZONE_PATTERN))
