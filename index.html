@@ -11,6 +11,42 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        var K = 'lv_boot_reload_at';
+        function recover(reason) {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          var now = Date.now(), prev = 0;
+          try { prev = Number(sessionStorage.getItem(K) || 0); } catch (e) {}
+          if (now - prev > 60000) {
+            try { sessionStorage.setItem(K, String(now)); } catch (e) {}
+            var cleanQ = location.search.replace(/([?&])_r=\d+/g, '').replace(/^&/, '?');
+            var sep = cleanQ ? '&' : '?';
+            location.replace(location.pathname + cleanQ + sep + '_r=' + now + location.hash);
+            return;
+          }
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1a1a2e;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center">' +
+            '<div style="max-width:360px;background:#16213e;border:1px solid #334155;border-radius:14px;padding:24px">' +
+            '<div style="font-size:18px;font-weight:700;margin-bottom:8px">Lucky Vault Inventory</div>' +
+            '<div style="font-size:14px;color:#cbd5e1;margin-bottom:18px">The app did not finish loading (' + String(reason || 'cached version') + '). Tap below to reload the latest version.</div>' +
+            '<button id="lv-boot-retry" style="width:100%;padding:12px 16px;border:0;border-radius:10px;background:#f59e0b;color:#111827;font-weight:700;font-size:15px;cursor:pointer">Reload App</button>' +
+            '</div></div>';
+          var b = document.getElementById('lv-boot-retry');
+          if (b) b.onclick = function () {
+            try { sessionStorage.removeItem(K); } catch (e) {}
+            location.replace(location.pathname + '?_r=' + Date.now());
+          };
+        }
+        window.addEventListener('vite:preloadError', function (ev) { ev.preventDefault(); recover('updated build'); });
+        window.addEventListener('error', function (ev) {
+          var t = ev && ev.target;
+          if (t && t.tagName === 'SCRIPT' && t.src && t.src.indexOf('/assets/') !== -1) recover('stale script');
+        }, true);
+        setTimeout(function () { recover('timeout'); }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

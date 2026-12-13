@@ -272,13 +272,75 @@ function AppRoutes() {
   )
 }
 
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+
+  componentDidCatch(error, info) {
+    console.error('[AppErrorBoundary]', error, info)
+  }
+
+  handleReload = (clearSession) => {
+    if (clearSession) {
+      try {
+        localStorage.removeItem('luckyvault_user')
+        localStorage.removeItem('luckyvault_session')
+      } catch {}
+    }
+    window.location.replace(window.location.pathname + '?_r=' + Date.now())
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen bg-vault-darker text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-vault-card border border-vault-border rounded-xl p-6 text-center space-y-4">
+            <h1 className="text-lg font-bold">Display Error — Reload Required</h1>
+            <p className="text-sm text-gray-300">
+              Something went wrong rendering this screen. Tap Reload to recover (no data was lost).
+            </p>
+            <p className="text-xs text-gray-400 break-words font-mono">
+              {String(this.state.error?.message || this.state.error)}
+            </p>
+            <div className="flex flex-col gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => this.handleReload(false)}
+                className="btn btn-primary w-full"
+              >
+                Reload App
+              </button>
+              <button
+                type="button"
+                onClick={() => this.handleReload(true)}
+                className="btn btn-secondary w-full"
+              >
+                Reset Login &amp; Reload
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
-    </BrowserRouter>
+    <AppErrorBoundary>
+      <BrowserRouter>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </BrowserRouter>
+    </AppErrorBoundary>
   )
 }
 
