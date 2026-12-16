@@ -462,14 +462,50 @@ export default function StockCheck() {
     setTimeout(() => inputRef.current?.focus(), 20)
   }
 
+  // Will 12/15: scans also come in from label photos (inventory-sync/showcase_scan_ops.py) and from another device, so the round
+  // is read again before a zone is marked done, before a comparison and before stock changes. A key this page has changed and
+  // not saved yet keeps the page's number; every other key takes the database's. Returns null when the round is no longer open.
+  const syncRound = async () => {
+    const id = roundRef.current?.id
+    if (!id) return null
+    const { data: r, error } = await supabase.from('stock_check_rounds').select('status, zones_done').eq('id', id).single()
+    if (error) throw error
+    const saved = await readAllPages(() => supabase.from('stock_check_scans').select('zone, tcg_id, qty').eq('round_id', id).order('zone').order('tcg_id'))
+    if (roundRef.current?.id !== id) return null
+    if (r.status !== 'open') {
+      addToast('This round was closed on another device. / 这一轮已经在另一台设备上结束了', 'error')
+      loadRoom(locationId)
+      return null
+    }
+    const now = new Map(saved.filter(x => x.qty > 0).map(x => [`${x.zone}|${x.tcg_id}`, x.qty]))
+    for (const k of dirty.current) {
+      const q = scansRef.current.get(k) || 0
+      if (q > 0) now.set(k, q)
+      else now.delete(k)
+    }
+    const same = now.size === scansRef.current.size && [...now].every(([k, q]) => scansRef.current.get(k) === q)
+    if (!same) {
+      scansRef.current = now
+      setScans(now)
+      scanVersion.current++
+      setPlan(null)
+    }
+    const done = r.zones_done || []
+    if ([...done].sort().join() !== [...(roundRef.current.zones_done || [])].sort().join()) {
+      roundRef.current = { ...roundRef.current, zones_done: done }
+      setRound(x => (x && x.id === id ? { ...x, zones_done: done } : x))
+      setPlan(null)
+    }
+    return { scans: now, zonesDone: new Set(done), changed: !same }
+  }
+
   const openZone = async (z) => {
     await flush()
+    try { await syncRound() } catch { /* shown as it was read last: done and submit read again and stop if they cannot */ }
     setZone(z)
     setLastScanId(null)
     setTimeout(() => inputRef.current?.focus(), 50)
   }
-
-  const overfull = () => roomZones.filter(z => isOverLimit(z, zoneCounts.get(z) || 0))
 
   // Read from the scans themselves: a scan can land while the save below is waiting.
   const zoneOver = (z) => {
@@ -482,13 +518,16 @@ export default function StockCheck() {
 
   const finishZone = async () => {
     if (zoneOver(zone)) return
-    // Store's records are all that hold a showcase not counted yet, so Store closes after the four showcases (Will 12/15).
-    if (zone === STORE_ZONE) {
-      const left = showcasesLeft(new Set(round.zones_done || []))
-      if (left.length) { addToast(`Finish ${left.map(zoneLabel).join(', ')} first: Store closes last. / 先点完这些展柜的完成，门店最后关`, 'error'); return }
-    }
     const ok = await flush()
     if (!ok) { addToast('Scans could not be saved yet. Try again in a moment.', 'error'); return }
+    let now
+    try { now = await syncRound() } catch (err) { addToast(`Could not read the round again: ${err.message}. Try again. / 这一轮读取失败，再试一次`, 'error'); return }
+    if (!now) return
+    // Store's records are all that hold a showcase not counted yet, so Store closes after the four showcases (Will 12/15).
+    if (zone === STORE_ZONE) {
+      const left = showcasesLeft(now.zonesDone)
+      if (left.length) { addToast(`Finish ${left.map(zoneLabel).join(', ')} first: Store closes last. / 先点完这些展柜的完成，门店最后关`, 'error'); return }
+    }
     if (zoneOver(zone)) return
     // Nothing scanned, but the records say this zone holds cards: done means it really is empty, and the next submit empties it.
     const scannedHere = [...scansRef.current].some(([k, q]) => q > 0 && k.startsWith(`${zone}|`))
@@ -498,7 +537,7 @@ export default function StockCheck() {
       const n = (held || []).reduce((s, h) => s + (Number(h.qty) || 0), 0)
       if (n > 0 && !confirm(`Nothing scanned in ${zoneLabel(zone)}, but the records show ${n} cards here. Is it really empty? OK = mark it empty. Cancel = keep its records.\n${zoneLabel(zone)} 没扫到东西，但记录有 ${n} 张。确实空了吗？确定 = 记为空；取消 = 保留记录。`)) return
     }
-    const done = [...new Set([...(round.zones_done || []), zone])]
+    const done = [...new Set([...now.zonesDone, zone])]
     const { error } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', round.id)
     if (error) { addToast(`Could not mark the zone done: ${error.message}`, 'error'); return }
     setRound(r => ({ ...r, zones_done: done }))
@@ -510,16 +549,23 @@ export default function StockCheck() {
   // ─── Submit: compare, confirm, change stock ────────────────────────
   // finishing = false: the finished zones go in, the round stays open. true: same, and the round ends.
   const checkDifferences = async (finishing) => {
-    if (overfull().length) {
-      addToast(`Too many cards in ${overfull().join(', ')}. Check again first. / 超过上限，请先重新检查`, 'error')
-      return
-    }
     if (!beginOp()) return
     setPlanning(true)
-    const version = scanVersion.current
     try {
       const ok = await flush()
       if (!ok) throw new Error('Some scans are not saved yet')
+      // The round as the database holds it now: label photos and another device write scans too.
+      const now = await syncRound()
+      if (!now) return
+      const version = scanVersion.current
+      const scans = now.scans, zonesDone = now.zonesDone
+      const zoneCounts = new Map()
+      for (const [k, q] of scans) { const z = k.slice(0, k.indexOf('|')); zoneCounts.set(z, (zoneCounts.get(z) || 0) + q) }
+      const over = roomZones.filter(z => isOverLimit(z, zoneCounts.get(z) || 0))
+      if (over.length) {
+        addToast(`Too many cards in ${over.join(', ')}. Check again first. / 超过上限，请先重新检查`, 'error')
+        return
+      }
       setZone(null)
       const ledger = await readLedger(locationId)
       const withRecords = new Set([...ledger.keys()].map(k => k.split('|')[0]))
@@ -576,7 +622,7 @@ export default function StockCheck() {
         addToast('You scanned while it was comparing. Press submit again.', 'error')
         return
       }
-      setPlan({ ...p, version, finishing, submit: [...submit], unfinished, ledger })
+      setPlan({ ...p, version, finishing, submit: [...submit], unfinished, ledger, done: [...zonesDone].sort().join() })
       setIncludeZeroed(false)
       setIncludeRaised(false)
       setApplyResult(null)
@@ -632,6 +678,20 @@ export default function StockCheck() {
     if (!confirm(ask)) return
     if (!beginOp()) return
     try {
+      // Scans from label photos or another device, or a zone reopened there, since this plan was made: compare again.
+      let now
+      try {
+        now = await syncRound()
+      } catch (err) {
+        addToast(`Nothing changed: could not read the round (${err.message}). Try again. / 这一轮读取失败，库存没改，再试一次`, 'error')
+        return
+      }
+      if (!now) return
+      if (plan.version !== scanVersion.current || plan.done !== [...now.zonesDone].sort().join()) {
+        setPlan(null)
+        addToast('Nothing changed: scans or finished zones changed since this comparison (another device or label photos). Compare again. / 库存没改：比较之后扫描或完成的分区变了（另一台设备或 Discord 照片），请重新比较', 'error')
+        return
+      }
       // Another browser may have submitted since this plan was made: applying it too would change stock twice.
       let fresh
       try {
