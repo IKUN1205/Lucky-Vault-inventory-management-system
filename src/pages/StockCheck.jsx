@@ -933,8 +933,8 @@ export default function StockCheck() {
         <div className="card mb-4" data-testid="plan">
           <h2 className="font-display text-lg text-white mb-2">{plan.finishing ? 'Differences / 差异' : 'Submit finished zones / 提交已完成的小区'}</h2>
           <p className="text-sm text-gray-300 mb-2">
-            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. All other zones stay as they were.{plan.submit.some(z => STORE_ZONES.includes(z)) ? ' A card counted in a showcase comes off the Store record.' : ''}
-            <br />这次提交：{plan.submit.join('、') || '没有'}。其他小区不动。{plan.submit.some(z => STORE_ZONES.includes(z)) ? '展柜里扫到的卡会从「门店」记录里抵掉。' : ''}
+            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. {plan.submit.some(z => STORE_ZONES.includes(z)) ? 'For the cards this submit saves, the Store record gives up the copies counted in a showcase (a card held back or left unticked keeps its records).' : 'All other zones stay as they were.'}
+            <br />这次提交：{plan.submit.join('、') || '没有'}。{plan.submit.some(z => STORE_ZONES.includes(z)) ? '这次保存的卡，展柜里扫到几张就从「门店」记录里抵掉几张（没打勾或被扣住的卡，记录不变）。' : '其他小区不动。'}
             {plan.unfinished.length > 0 && <><br /><span className="text-amber-300">Not finished, not in this submit: {plan.unfinished.map(zoneLabel).join(', ')} / 还没点完成，这次不提交</span></>}
           </p>
           <p className="text-xs text-gray-400 mb-3">
@@ -1010,7 +1010,7 @@ export default function StockCheck() {
           {(applyResult.skipped > 0 || applyResult.failed > 0) && (
             <p className="text-sm text-amber-300 mb-2">Those cards were not changed and the round stays open. Submit again to check them.</p>
           )}
-          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. Other zones were not touched.{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? ' Cards counted in a showcase came off the Store record.' : ''} / 已保存这些小区，其他小区没动。{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? '展柜里扫到的卡已从「门店」记录里抵掉。' : ''}</p>}
+          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. {applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? 'For the cards saved, the Store record gave up the copies counted in a showcase.' : 'Other zones were not touched.'} / 已保存这些小区。{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? '保存了的卡，展柜里扫到的已从「门店」记录里抵掉。' : '其他小区没动。'}</p>}
           <button type="button" onClick={() => downloadCsv(applyResult.lines, locationName)} className="text-xs px-3 py-1.5 text-gray-300 border border-vault-border rounded">Download CSV</button>
           {closed && takeOutPanel && <div className="mt-3">{takeOutPanel}</div>}
           {closed && (
