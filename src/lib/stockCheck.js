@@ -81,9 +81,13 @@ export const nextZone = (z) => {
 // 'Store' holds every store card until its showcase has been counted. Closing it says "the cards still recorded here were not
 // found", which is only true once all four showcases are done: until then it stays out of every submit and cannot be marked done.
 export const showcasesLeft = (done) => STORE_ZONES.filter(z => !done.has(z))
+// The store is submitted (and its round finished) only with all four showcases done (Codex 12/15): a sale takes its copy off the
+// first showcase's record, which may not be the showcase it left, and a card nobody recorded may sit in a showcase not counted
+// yet. With the four together neither can lower a card. Returns the showcases still to do; nothing for another room.
+export const storeWaitsFor = (roomZones, done) => (roomZones.some(z => STORE_ZONES.includes(z)) ? showcasesLeft(done) : [])
 // The zones one submit holds: every done zone of the round with scans or records. 'Store' waits for the four showcases.
 export const submitZones = ({ roomZones, done, withScans, withRecords }) => {
-  const storeWaits = roomZones.some(z => STORE_ZONES.includes(z)) && showcasesLeft(done).length > 0
+  const storeWaits = storeWaitsFor(roomZones, done).length > 0
   return new Set(roomZones.filter(z => done.has(z) && (withScans.has(z) || withRecords.has(z)) && !(z === STORE_ZONE && storeWaits)))
 }
 export const dayOf = (at) => new Date(at).toLocaleDateString('en-CA')

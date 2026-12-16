@@ -2446,7 +2446,9 @@ const _moveZones = async ({ tcgId, fromLocationId, toLocationId, qty, userId, br
       .eq('location_id', fromLocationId).eq('tcg_id', tcgId)
     if (heldErr) throw heldErr
     let left = qty
-    for (const h of [...(held || [])].sort((a, b) => zoneRank(a.zone) - zoneRank(b.zone) || a.zone.localeCompare(b.zone))) {
+    // Out of the store the 'Store' record goes first (Codex 12/15): a move in lands there, so its undo takes that copy back, not a showcase's.
+    const outRank = (z) => (z === STORE_ZONE ? -1 : zoneRank(z))
+    for (const h of [...(held || [])].sort((a, b) => outRank(a.zone) - outRank(b.zone) || a.zone.localeCompare(b.zone))) {
       for (let i = 0; i < h.qty && left > 0; i++) {
         await changeZoneQtyAt(fromLocationId, h.zone, tcgId, -1, userId)
         taken.push(h.zone)

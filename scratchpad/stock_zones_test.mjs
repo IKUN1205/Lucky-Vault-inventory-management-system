@@ -1,6 +1,6 @@
 // node scratchpad/stock_zones_test.mjs   — the zone names of the page, the database and the plan rule agree (Will 11/11: Dragon Ball and One Piece zones)
 import { readFileSync } from 'fs'
-import { ZONES, ZONE_GROUPS, ZONE_PATTERN, BATCH_ZONE_PATTERN, STOCK_BRANDS, UNSORTED, STORE_ZONE, STORE_ZONES, STORE_ZONE_MAX, zoneMax, zoneRank, isBigZone, isStoreZone, isOverLimit, planZoneSubmit, zoneLabel, zoneState, nextZone, showcasesLeft, submitZones } from '../src/lib/stockCheck.js'
+import { ZONES, ZONE_GROUPS, ZONE_PATTERN, BATCH_ZONE_PATTERN, STOCK_BRANDS, UNSORTED, STORE_ZONE, STORE_ZONES, STORE_ZONE_MAX, zoneMax, zoneRank, isBigZone, isStoreZone, isOverLimit, planZoneSubmit, zoneLabel, zoneState, nextZone, showcasesLeft, storeWaitsFor, submitZones } from '../src/lib/stockCheck.js'
 
 let pass = 0, fail = 0
 const ok = (name, cond, extra = '') => { if (cond) pass++; else { fail++; console.log('FAIL', name, extra) } }
@@ -107,6 +107,15 @@ sub = submitZones({ roomZones: [...ZONES, UNSORTED], done: new Set(['A1', UNSORT
 ok('Inventory submits as before', [...sub].join() === 'A1,Unsorted')
 ok('next zone: showcase to showcase, never A1', nextZone('SC1') === 'SC2' && nextZone('SC3') === 'SC4' && nextZone('SC4') === null && nextZone(STORE_ZONE) === null && nextZone(UNSORTED) === null)
 ok('next zone: Inventory as before', nextZone('A1') === 'A2' && nextZone('J5') === ZONES[50] && nextZone(ZONES[ZONES.length - 1]) === null && nextZone('12/4') === null)
+
+// Codex 12/15: the store is submitted whole
+ok('store waits for the showcases left', storeWaitsFor(room, new Set(['SC1', 'SC2'])).join() === 'SC3,SC4' && storeWaitsFor(room, new Set(STORE_ZONES)).length === 0)
+ok('Inventory never waits', storeWaitsFor([...ZONES, UNSORTED], new Set()).length === 0)
+// a sale took its copy off SC1's record though it left SC2: with the four showcases in one submit nothing is lowered
+p = planZoneSubmit({ submit: new Set(STORE_ZONES), scans: new Map([['SC1|X', 1], ['SC2|X', 1]]), ledger: new Map([['SC2|X', { qty: 2, at: '2026-12-15' }]]), rows: new Map([['X', sr(2)]]) })
+ok('sale decremented the wrong showcase: all four together lower nothing', quiet(p) && zq(p, 'X').SC1 === 1 && zq(p, 'X').SC2 === 1, JSON.stringify([p.fixes, [...p.changes]]))
+p = planZoneSubmit({ submit: new Set(STORE_ZONES), scans: new Map([['SC1|X', 1], ['SC2|X', 1]]), ledger: new Map([['SC1|X', { qty: 1, at: '2026-12-10' }], ['Store|X', { qty: 1, at: '2026-12-02' }]]), rows: new Map([['X', sr(2)]]) })
+ok('SC1 1 + Store 1 from before, the Store copy now in SC2: Store gives it up, 2 records for 2 copies', quiet(p) && zq(p, 'X').SC2 === 1 && zq(p, 'X').Store === 0, JSON.stringify([...p.changes]))
 
 console.log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

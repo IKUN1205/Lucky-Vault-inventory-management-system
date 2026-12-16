@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, MapPin, Play, ScanLine, Search } f
 import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
-import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, submitZones, resultCsv, zoneLabel, zoneMax, zoneState } from '../lib/stockCheck'
+import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, storeWaitsFor, submitZones, resultCsv, zoneLabel, zoneRank, zoneMax, zoneState } from '../lib/stockCheck'
 
 // Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..J5, the game zones and Unsorted. Store: one big zone.
 // Where he scans a card is where the system says it is. He can submit the zones he has finished at any time:
@@ -415,7 +415,7 @@ export default function StockCheck() {
       const [z, id] = k.split('|')
       if (q > 0 && market[id] != null && market[id] < TAKE_OUT_UNDER) out.push({ zone: z, id, qty: q, m: market[id] })
     }
-    const at = (z) => { const i = ZONES.indexOf(z); return i < 0 ? 9999 : i }
+    const at = (z) => { const i = ZONES.indexOf(z); return i >= 0 ? i : isStoreZone(z) ? 10000 + zoneRank(z) : 9999 }   // showcases in their order, Store last
     return out.sort((a, b) => at(a.zone) - at(b.zone) || a.id.localeCompare(b.id))
   }, [scans, market])
 
@@ -526,9 +526,10 @@ export default function StockCheck() {
       const withScans = new Set(roomZones.filter(z => (zoneCounts.get(z) || 0) > 0))
       // A done zone with records and no scans was confirmed empty in finishZone: a scan would have reopened it.
       const submit = submitZones({ roomZones, done: zonesDone, withScans, withRecords })
-      const storeWaits = roomZones.includes(STORE_ZONE) && (zonesDone.has(STORE_ZONE) || withScans.has(STORE_ZONE)) ? showcasesLeft(zonesDone) : []
-      if (finishing && storeWaits.length) {
-        addToast(`Finish ${storeWaits.map(zoneLabel).join(', ')} first: Store closes last. / 先点完这些展柜的完成，门店最后关`, 'error')
+      // The store goes in whole: no submit and no finish before the four showcases are done (see storeWaitsFor).
+      const storeWaits = storeWaitsFor(roomZones, zonesDone)
+      if (storeWaits.length) {
+        addToast(`Finish ${storeWaits.map(zoneLabel).join(', ')} first: the store is submitted when all four showcases are done. / 四个展柜都点了完成才能提交门店，还差：${storeWaits.map(zoneLabel).join('、')}`, 'error')
         return
       }
       const unfinished = [...withScans].filter(z => !zonesDone.has(z))
@@ -932,8 +933,8 @@ export default function StockCheck() {
         <div className="card mb-4" data-testid="plan">
           <h2 className="font-display text-lg text-white mb-2">{plan.finishing ? 'Differences / 差异' : 'Submit finished zones / 提交已完成的小区'}</h2>
           <p className="text-sm text-gray-300 mb-2">
-            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. All other zones stay as they were.
-            <br />这次提交：{plan.submit.join('、') || '没有'}。其他小区不动。
+            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. All other zones stay as they were.{plan.submit.some(z => STORE_ZONES.includes(z)) ? ' A card counted in a showcase comes off the Store record.' : ''}
+            <br />这次提交：{plan.submit.join('、') || '没有'}。其他小区不动。{plan.submit.some(z => STORE_ZONES.includes(z)) ? '展柜里扫到的卡会从「门店」记录里抵掉。' : ''}
             {plan.unfinished.length > 0 && <><br /><span className="text-amber-300">Not finished, not in this submit: {plan.unfinished.map(zoneLabel).join(', ')} / 还没点完成，这次不提交</span></>}
           </p>
           <p className="text-xs text-gray-400 mb-3">
@@ -1009,7 +1010,7 @@ export default function StockCheck() {
           {(applyResult.skipped > 0 || applyResult.failed > 0) && (
             <p className="text-sm text-amber-300 mb-2">Those cards were not changed and the round stays open. Submit again to check them.</p>
           )}
-          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. Other zones were not touched. / 已保存这些小区，其他小区没动。</p>}
+          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. Other zones were not touched.{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? ' Cards counted in a showcase came off the Store record.' : ''} / 已保存这些小区，其他小区没动。{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? '展柜里扫到的卡已从「门店」记录里抵掉。' : ''}</p>}
           <button type="button" onClick={() => downloadCsv(applyResult.lines, locationName)} className="text-xs px-3 py-1.5 text-gray-300 border border-vault-border rounded">Download CSV</button>
           {closed && takeOutPanel && <div className="mt-3">{takeOutPanel}</div>}
           {closed && (
