@@ -210,6 +210,8 @@ export default function StockCheck() {
   const heldSeq = useRef(0)       // reads of zoneHeld: the newest begun is the one shown
   const scanVersion = useRef(0)    // goes up with every scan, so a comparison made before it is thrown away
   const reopening = useRef(new Set())   // zones a scan of this page reopened; taken out again once the round is read back without them
+  const touched = useRef(null)          // while the round is being read again: the keys this page scanned meanwhile
+  const syncChain = useRef(Promise.resolve())
   const busyRef = useRef(false)    // one of compare, change stock, close, cancel at a time; no scanning during them
   scansRef.current = scans
   roundRef.current = round
@@ -431,6 +433,7 @@ export default function StockCheck() {
       return n
     })
     dirty.current.add(key)
+    touched.current?.add(key)
     scanVersion.current++
     // A scan reopens a finished zone: it is not submitted until it is finished again.
     if ((roundRef.current?.zones_done || []).includes(z)) {
@@ -467,53 +470,64 @@ export default function StockCheck() {
   // Will 12/15: scans also come in from label photos (inventory-sync/showcase_scan_ops.py) and from another device, so the round
   // is read again before a zone is marked done, before a comparison and before stock changes. A key this page has changed and
   // not saved yet keeps the page's number; every other key takes the database's. Returns null when the round is no longer open.
-  const syncRound = async () => {
+  // One read at a time. Every key this page scans while a read runs is kept in `touched` and keeps the page's number, whenever its
+  // save lands (Codex 12/15): the read may be older or newer than that save, so neither the order nor a retry is relied on.
+  const syncRound = () => {
+    const run = syncChain.current.then(() => readRound())
+    syncChain.current = run.catch(() => {})
+    return run
+  }
+  const readRound = async () => {
     const id = roundRef.current?.id
     if (!id) return null
-    // This page's scans are saved first, and a read that a scan or a save of this page overlapped is thrown away and made again
-    // (Codex 12/15): an older read would drop the scan from the page, and a retried save would then write 0.
-    let r, saved
-    for (let attempt = 0; ; attempt++) {
-      if (attempt === 5) throw new Error('scans kept changing while reading: stop scanning for a moment / 读取时一直在扫，停一下再点')
+    const mine = new Set()
+    touched.current = mine
+    try {
       if (!(await flush())) throw new Error('scans are not saved yet / 扫描还没保存')
-      const v = scanVersion.current
       const res = await supabase.from('stock_check_rounds').select('status, zones_done').eq('id', id).single()
       if (res.error) throw res.error
-      r = res.data
-      saved = await readAllPages(() => supabase.from('stock_check_scans').select('zone, tcg_id, qty').eq('round_id', id).order('zone').order('tcg_id'))
+      let r = res.data
+      const saved = await readAllPages(() => supabase.from('stock_check_scans').select('zone, tcg_id, qty').eq('round_id', id).order('zone').order('tcg_id'))
       if (roundRef.current?.id !== id) return null
-      if (v === scanVersion.current && dirty.current.size === 0 && !flushing.current) break
-    }
-    if (r.status !== 'open') {
-      addToast('This round was closed on another device. / 这一轮已经在另一台设备上结束了', 'error')
-      loadRoom(locationId)
-      return null
-    }
-    // A zone this page reopened by a scan, whose reopen is not saved yet (or failed), is not done whatever the database says.
-    if (reopening.current.size) {
-      const done = (r.zones_done || []).filter(z => !reopening.current.has(z))
-      if (done.length !== (r.zones_done || []).length) {
-        const { error: reErr } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', id).eq('status', 'open')
-        if (reErr) throw reErr
-        r = { ...r, zones_done: done }
+      if (r.status !== 'open') {
+        addToast('This round was closed on another device. / 这一轮已经在另一台设备上结束了', 'error')
+        loadRoom(locationId)
+        return null
       }
-      reopening.current.clear()
+      // A zone this page reopened by a scan, whose reopen is not saved yet (or failed), is not done whatever the database says.
+      const re = [...reopening.current]
+      if (re.some(z => (r.zones_done || []).includes(z))) {
+        const kept = (r.zones_done || []).filter(z => !re.includes(z))
+        const { error: reErr } = await supabase.from('stock_check_rounds').update({ zones_done: kept }).eq('id', id).eq('status', 'open')
+        if (reErr) throw reErr
+        r = { ...r, zones_done: kept }
+        if (roundRef.current?.id !== id) return null
+      }
+      re.forEach(z => reopening.current.delete(z))
+      // A zone reopened by a scan while this read ran is still in `reopening`: not done here, and the next read saves it.
+      const done = (r.zones_done || []).filter(z => !reopening.current.has(z))
+      const now = new Map(saved.filter(x => x.qty > 0).map(x => [`${x.zone}|${x.tcg_id}`, x.qty]))
+      for (const k of new Set([...mine, ...dirty.current])) {
+        const q = scansRef.current.get(k) || 0
+        if (q > 0) now.set(k, q)
+        else now.delete(k)
+      }
+      const same = now.size === scansRef.current.size && [...now].every(([k, q]) => scansRef.current.get(k) === q)
+      if (!same) {
+        scansRef.current = now
+        setScans(now)
+        scanVersion.current++
+        setPlan(null)
+      }
+      if ([...done].sort().join() !== [...(roundRef.current.zones_done || [])].sort().join()) {
+        roundRef.current = { ...roundRef.current, zones_done: done }
+        setRound(x => (x && x.id === id ? { ...x, zones_done: done } : x))
+        setPlan(null)
+      }
+      return { scans: now, zonesDone: new Set(done), changed: !same }
+    } finally {
+      if (touched.current === mine) touched.current = null
     }
-    const now = new Map(saved.filter(x => x.qty > 0).map(x => [`${x.zone}|${x.tcg_id}`, x.qty]))
-    const same = now.size === scansRef.current.size && [...now].every(([k, q]) => scansRef.current.get(k) === q)
-    if (!same) {
-      scansRef.current = now
-      setScans(now)
-      scanVersion.current++
-      setPlan(null)
-    }
-    const done = r.zones_done || []
-    if ([...done].sort().join() !== [...(roundRef.current.zones_done || [])].sort().join()) {
-      roundRef.current = { ...roundRef.current, zones_done: done }
-      setRound(x => (x && x.id === id ? { ...x, zones_done: done } : x))
-      setPlan(null)
-    }
-    return { scans: now, zonesDone: new Set(done), changed: !same }
   }
 
   const openZone = async (z) => {
@@ -655,6 +669,9 @@ export default function StockCheck() {
   const share = plan ? loweredShare({ ...plan, fixes: [...plan.fixes, ...plan.auto] }, includeZeroed) : 0
   // Will 11/26「30%保护不用了 如果有这种情况跟我讲就行」: a big drop no longer stops the submit; it is shown, to tell Will.
   const bigDrop = share > MAX_LOWERED_SHARE
+  // The cards whose zones this submit saves with the boxes as they are ticked now (the same rule as applyPlan's writable).
+  const tickedNow = plan ? new Set([...(includeZeroed ? plan.zeroed : []), ...(includeRaised ? plan.raised : [])].map(l => l.id)) : new Set()
+  const storeGivesNow = plan ? storeGives(plan, new Set([...plan.changes.keys()].filter(id => !plan.hold.has(id) && !(plan.holdUnlessTicked.has(id) && !tickedNow.has(id))))) : 0
   const planLines = plan ? [...plan.fixes, ...plan.auto, ...(includeZeroed ? plan.zeroed : []), ...(includeRaised ? plan.raised : [])] : []
 
   const resultLines = (outcomes) => {
@@ -1013,8 +1030,8 @@ export default function StockCheck() {
         <div className="card mb-4" data-testid="plan">
           <h2 className="font-display text-lg text-white mb-2">{plan.finishing ? 'Differences / 差异' : 'Submit finished zones / 提交已完成的小区'}</h2>
           <p className="text-sm text-gray-300 mb-2">
-            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. {storeGives(plan) ? `${storeGives(plan)} card${storeGives(plan) === 1 ? '' : 's'} counted in a showcase will come off the Store record (not a card held back or left unticked). Other zones stay as they were.` : 'All other zones stay as they were.'}
-            <br />这次提交：{plan.submit.join('、') || '没有'}。{storeGives(plan) ? `展柜里扫到的 ${storeGives(plan)} 种卡会从「门店」记录里抵掉（没打勾或被扣住的不动）。其他小区不动。` : '其他小区不动。'}
+            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. {storeGivesNow ? `${storeGivesNow} card${storeGivesNow === 1 ? '' : 's'} counted in a showcase will come off the Store record (a card held back or left unticked keeps its records). Other zones stay as they were.` : 'All other zones stay as they were.'}
+            <br />这次提交：{plan.submit.join('、') || '没有'}。{storeGivesNow ? `展柜里扫到的 ${storeGivesNow} 种卡会从「门店」记录里抵掉（没打勾或被扣住的不动）。其他小区不动。` : '其他小区不动。'}
             {plan.unfinished.length > 0 && <><br /><span className="text-amber-300">Not finished, not in this submit: {plan.unfinished.map(zoneLabel).join(', ')} / 还没点完成，这次不提交</span></>}
           </p>
           <p className="text-xs text-gray-400 mb-3">
