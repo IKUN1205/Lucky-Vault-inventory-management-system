@@ -209,6 +209,7 @@ export default function StockCheck() {
   const loadSeq = useRef(0)
   const heldSeq = useRef(0)       // reads of zoneHeld: the newest begun is the one shown
   const scanVersion = useRef(0)    // goes up with every scan, so a comparison made before it is thrown away
+  const reopening = useRef(new Set())   // zones a scan of this page reopened; taken out again once the round is read back without them
   const busyRef = useRef(false)    // one of compare, change stock, close, cancel at a time; no scanning during them
   scansRef.current = scans
   roundRef.current = round
@@ -434,6 +435,7 @@ export default function StockCheck() {
     // A scan reopens a finished zone: it is not submitted until it is finished again.
     if ((roundRef.current?.zones_done || []).includes(z)) {
       const done = roundRef.current.zones_done.filter(x => x !== z)
+      reopening.current.add(z)
       setRound(r => ({ ...r, zones_done: done }))
       supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', roundRef.current.id)
         .then(({ error }) => { if (error) addToast(`Could not reopen ${zoneLabel(z)}: ${error.message}`, 'error') })
@@ -468,21 +470,36 @@ export default function StockCheck() {
   const syncRound = async () => {
     const id = roundRef.current?.id
     if (!id) return null
-    const { data: r, error } = await supabase.from('stock_check_rounds').select('status, zones_done').eq('id', id).single()
-    if (error) throw error
-    const saved = await readAllPages(() => supabase.from('stock_check_scans').select('zone, tcg_id, qty').eq('round_id', id).order('zone').order('tcg_id'))
-    if (roundRef.current?.id !== id) return null
+    // This page's scans are saved first, and a read that a scan or a save of this page overlapped is thrown away and made again
+    // (Codex 12/15): an older read would drop the scan from the page, and a retried save would then write 0.
+    let r, saved
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === 5) throw new Error('scans kept changing while reading: stop scanning for a moment / 读取时一直在扫，停一下再点')
+      if (!(await flush())) throw new Error('scans are not saved yet / 扫描还没保存')
+      const v = scanVersion.current
+      const res = await supabase.from('stock_check_rounds').select('status, zones_done').eq('id', id).single()
+      if (res.error) throw res.error
+      r = res.data
+      saved = await readAllPages(() => supabase.from('stock_check_scans').select('zone, tcg_id, qty').eq('round_id', id).order('zone').order('tcg_id'))
+      if (roundRef.current?.id !== id) return null
+      if (v === scanVersion.current && dirty.current.size === 0 && !flushing.current) break
+    }
     if (r.status !== 'open') {
       addToast('This round was closed on another device. / 这一轮已经在另一台设备上结束了', 'error')
       loadRoom(locationId)
       return null
     }
-    const now = new Map(saved.filter(x => x.qty > 0).map(x => [`${x.zone}|${x.tcg_id}`, x.qty]))
-    for (const k of dirty.current) {
-      const q = scansRef.current.get(k) || 0
-      if (q > 0) now.set(k, q)
-      else now.delete(k)
+    // A zone this page reopened by a scan, whose reopen is not saved yet (or failed), is not done whatever the database says.
+    if (reopening.current.size) {
+      const done = (r.zones_done || []).filter(z => !reopening.current.has(z))
+      if (done.length !== (r.zones_done || []).length) {
+        const { error: reErr } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', id).eq('status', 'open')
+        if (reErr) throw reErr
+        r = { ...r, zones_done: done }
+      }
+      reopening.current.clear()
     }
+    const now = new Map(saved.filter(x => x.qty > 0).map(x => [`${x.zone}|${x.tcg_id}`, x.qty]))
     const same = now.size === scansRef.current.size && [...now].every(([k, q]) => scansRef.current.get(k) === q)
     if (!same) {
       scansRef.current = now
@@ -537,6 +554,7 @@ export default function StockCheck() {
       const n = (held || []).reduce((s, h) => s + (Number(h.qty) || 0), 0)
       if (n > 0 && !confirm(`Nothing scanned in ${zoneLabel(zone)}, but the records show ${n} cards here. Is it really empty? OK = mark it empty. Cancel = keep its records.\n${zoneLabel(zone)} 没扫到东西，但记录有 ${n} 张。确实空了吗？确定 = 记为空；取消 = 保留记录。`)) return
     }
+    reopening.current.delete(zone)
     const done = [...new Set([...now.zonesDone, zone])]
     const { error } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', round.id)
     if (error) { addToast(`Could not mark the zone done: ${error.message}`, 'error'); return }
@@ -750,7 +768,9 @@ export default function StockCheck() {
       if (backFailed) addToast(`Zones of ${backFailed} cards could not be put back. Tell Gary. / 有分区没恢复，告诉 Gary`, 'error')
       const lines = resultLines(outcomes)
       const summary = { changed, skipped, failed, logFailed }
-      setApplyResult({ ...summary, lines, submitted: plan.submit })
+      // Cards whose zones were saved: those with no stock change, and those whose stock change went through (the others were put back).
+      const savedIds = new Set(writable.filter(id => !lineIds.has(id) || (outcomes[id] || '').startsWith('changed')))
+      setApplyResult({ ...summary, lines, submitted: plan.submit, storeGiven: storeGives(plan, savedIds) })
       if (plan.finishing && skipped === 0 && failed === 0) {
         const { error } = await supabase.from('stock_check_rounds')
           .update({ status: 'applied', finished_at: new Date().toISOString(), finished_by_id: user?.id || null, result: { ...summary, lines, takeOut } })
@@ -993,8 +1013,8 @@ export default function StockCheck() {
         <div className="card mb-4" data-testid="plan">
           <h2 className="font-display text-lg text-white mb-2">{plan.finishing ? 'Differences / 差异' : 'Submit finished zones / 提交已完成的小区'}</h2>
           <p className="text-sm text-gray-300 mb-2">
-            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. {plan.submit.some(z => STORE_ZONES.includes(z)) ? 'For the cards this submit saves, the Store record gives up the copies counted in a showcase (a card held back or left unticked keeps its records).' : 'All other zones stay as they were.'}
-            <br />这次提交：{plan.submit.join('、') || '没有'}。{plan.submit.some(z => STORE_ZONES.includes(z)) ? '这次保存的卡，展柜里扫到几张就从「门店」记录里抵掉几张（没打勾或被扣住的卡，记录不变）。' : '其他小区不动。'}
+            Zones in this submit: {plan.submit.map(zoneLabel).join(', ') || 'none'}. {storeGives(plan) ? `${storeGives(plan)} card${storeGives(plan) === 1 ? '' : 's'} counted in a showcase will come off the Store record (not a card held back or left unticked). Other zones stay as they were.` : 'All other zones stay as they were.'}
+            <br />这次提交：{plan.submit.join('、') || '没有'}。{storeGives(plan) ? `展柜里扫到的 ${storeGives(plan)} 种卡会从「门店」记录里抵掉（没打勾或被扣住的不动）。其他小区不动。` : '其他小区不动。'}
             {plan.unfinished.length > 0 && <><br /><span className="text-amber-300">Not finished, not in this submit: {plan.unfinished.map(zoneLabel).join(', ')} / 还没点完成，这次不提交</span></>}
           </p>
           <p className="text-xs text-gray-400 mb-3">
@@ -1070,7 +1090,7 @@ export default function StockCheck() {
           {(applyResult.skipped > 0 || applyResult.failed > 0) && (
             <p className="text-sm text-amber-300 mb-2">Those cards were not changed and the round stays open. Submit again to check them.</p>
           )}
-          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. {applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? 'For the cards saved, the Store record gave up the copies counted in a showcase.' : 'Other zones were not touched.'} / 已保存这些小区。{applyResult.submitted.some(z => STORE_ZONES.includes(z)) ? '保存了的卡，展柜里扫到的已从「门店」记录里抵掉。' : '其他小区没动。'}</p>}
+          {applyResult.submitted?.length > 0 && <p className="text-sm text-gray-300 mb-2">Zones saved: {applyResult.submitted.map(zoneLabel).join(', ')}. {applyResult.storeGiven ? `${applyResult.storeGiven} card${applyResult.storeGiven === 1 ? '' : 's'} counted in a showcase came off the Store record. ` : ''}Other zones were not touched. / 已保存这些小区{applyResult.storeGiven ? `，展柜里扫到的 ${applyResult.storeGiven} 种卡已从「门店」记录里抵掉` : ''}，其他小区没动。</p>}
           <button type="button" onClick={() => downloadCsv(applyResult.lines, locationName)} className="text-xs px-3 py-1.5 text-gray-300 border border-vault-border rounded">Download CSV</button>
           {closed && takeOutPanel && <div className="mt-3">{takeOutPanel}</div>}
           {closed && (
@@ -1586,6 +1606,10 @@ function MoveToStore({ user }) {
 }
 
 // A zone in the words people use: the store has one zone, the rest are in the back.
+// Cards whose Store record gives up copies to a showcase in this plan: only when Store itself is not in the submit (Will 12/15).
+const storeGives = (plan, ids) => (plan.submit.includes(STORE_ZONE) ? 0
+  : [...plan.changes].filter(([id, cs]) => (!ids || ids.has(id)) && cs.some(c => c.zone === STORE_ZONE)).length)
+
 const zonePlace = (z) => (z === STORE_ZONE ? 'Storefront / 门店' : isStoreZone(z) ? `Storefront / 门店 ${zoneLabel(z)}` : `Inventory / 后面 ${zoneLabel(z)}`)
 
 // Where a sold row went: the online marker names the shop and order, otherwise the room and what the register wrote.
