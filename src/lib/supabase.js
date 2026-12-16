@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { isLedgerRoomName } from './countRooms.js'
 import { isBreakableBox, packSiblingRows, pinnedPackIds } from './countSiblings.js'
 import { postJson } from './apiSession.js'
-import { STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, isBatchZone, labelId, zoneRank } from './stockCheck.js'
+import { STOCK_BRANDS, STORE_ZONE, isStoreZone, UNSORTED, ZONES, isBatchZone, labelId, zoneRank } from './stockCheck.js'
 
 // No fallback project. Until 2026-10-02 a missing env var silently fell back to the OLD project (dqreqevbjszercgackuc,
 // retired by the 9/12 switch), so a build or a local dev server without the variables wrote the company's counts into a
@@ -2155,7 +2155,7 @@ const _storeSaleZone = async (row, qty, userId) => {
       .eq('location_id', row.location_id).eq('status', 'open').limit(1)
     if (openErr) throw openErr
     if (open?.length) return
-    const ours = (z) => (front ? z === STORE_ZONE : ZONES.includes(z) || isBatchZone(z) || z === UNSORTED)
+    const ours = (z) => (front ? isStoreZone(z) : ZONES.includes(z) || isBatchZone(z) || z === UNSORTED)
     let left = qty
     for (let pass = 0; pass < 6 && left > 0; pass++) {   // another sale took from a zone meanwhile: read again and go on (Codex 11/26)
       const { data: held, error } = await supabase.from('stock_zone_qty').select('zone, qty')

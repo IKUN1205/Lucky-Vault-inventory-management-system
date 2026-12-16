@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, MapPin, Play, ScanLine, Search } f
 import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
-import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, labelId, loweredShare, planZoneSubmit, resultCsv, zoneLabel, zoneMax, zoneState } from '../lib/stockCheck'
+import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, submitZones, resultCsv, zoneLabel, zoneMax, zoneState } from '../lib/stockCheck'
 
 // Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..J5, the game zones and Unsorted. Store: one big zone.
 // Where he scans a card is where the system says it is. He can submit the zones he has finished at any time:
@@ -225,7 +225,8 @@ export default function StockCheck() {
   }
 
   const locationName = locations.find(l => l.id === locationId)?.name || ''
-  const roomZones = locationId === INVENTORY_ROOM ? [...ZONES, UNSORTED] : [STORE_ZONE]
+  // Will 12/15: the store is counted by showcase. 'Store' = store cards not in a showcase yet; it closes last.
+  const roomZones = locationId === INVENTORY_ROOM ? [...ZONES, UNSORTED] : [...STORE_ZONES, STORE_ZONE]
   // What the zone grid draws: the zones, with a heading per game and a label over a One Piece colour row.
   const gridItems = locationId === INVENTORY_ROOM
     ? [...ZONE_GROUPS.flatMap(g => [{ heading: g.name }, ...g.rows.flatMap(r => [...(r.label ? [{ label: r.label }] : []), ...r.zones])]), UNSORTED]
@@ -481,6 +482,11 @@ export default function StockCheck() {
 
   const finishZone = async () => {
     if (zoneOver(zone)) return
+    // Store's records are all that hold a showcase not counted yet, so Store closes after the four showcases (Will 12/15).
+    if (zone === STORE_ZONE) {
+      const left = showcasesLeft(new Set(round.zones_done || []))
+      if (left.length) { addToast(`Finish ${left.map(zoneLabel).join(', ')} first: Store closes last. / 先点完这些展柜的完成，门店最后关`, 'error'); return }
+    }
     const ok = await flush()
     if (!ok) { addToast('Scans could not be saved yet. Try again in a moment.', 'error'); return }
     if (zoneOver(zone)) return
@@ -496,7 +502,7 @@ export default function StockCheck() {
     const { error } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', round.id)
     if (error) { addToast(`Could not mark the zone done: ${error.message}`, 'error'); return }
     setRound(r => ({ ...r, zones_done: done }))
-    const next = isBigZone(zone) ? null : ZONES[ZONES.indexOf(zone) + 1]     // the big zones are a pass of their own
+    const next = nextZone(zone)     // the big zones are a pass of their own
     if (next) await openZone(next)
     else setZone(null)
   }
@@ -519,7 +525,12 @@ export default function StockCheck() {
       const withRecords = new Set([...ledger.keys()].map(k => k.split('|')[0]))
       const withScans = new Set(roomZones.filter(z => (zoneCounts.get(z) || 0) > 0))
       // A done zone with records and no scans was confirmed empty in finishZone: a scan would have reopened it.
-      const submit = new Set(roomZones.filter(z => zonesDone.has(z) && (withScans.has(z) || withRecords.has(z))))
+      const submit = submitZones({ roomZones, done: zonesDone, withScans, withRecords })
+      const storeWaits = roomZones.includes(STORE_ZONE) && (zonesDone.has(STORE_ZONE) || withScans.has(STORE_ZONE)) ? showcasesLeft(zonesDone) : []
+      if (finishing && storeWaits.length) {
+        addToast(`Finish ${storeWaits.map(zoneLabel).join(', ')} first: Store closes last. / 先点完这些展柜的完成，门店最后关`, 'error')
+        return
+      }
       const unfinished = [...withScans].filter(z => !zonesDone.has(z))
       if (finishing && unfinished.length) {
         addToast(`Finish ${unfinished.map(zoneLabel).join(', ')} first. / 先点这些小区的完成：${unfinished.map(zoneLabel).join(', ')}`, 'error')
@@ -895,7 +906,7 @@ export default function StockCheck() {
 
               <div className="flex justify-end">
                 <button type="button" onClick={finishZone} className="text-sm px-3 py-1.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded hover:bg-vault-gold/35 font-semibold">
-                  {isBigZone(zone) ? `${zoneLabel(zone)} done / 完成` : `${zoneLabel(zone)} done, next zone / 下一个小区`}
+                  {!nextZone(zone) ? `${zoneLabel(zone)} done / 完成` : `${zoneLabel(zone)} done, next zone / 下一个小区`}
                 </button>
               </div>
             </div>
@@ -1514,7 +1525,7 @@ function MoveToStore({ user }) {
 }
 
 // A zone in the words people use: the store has one zone, the rest are in the back.
-const zonePlace = (z) => (z === STORE_ZONE ? 'Storefront / 门店' : `Inventory / 后面 ${zoneLabel(z)}`)
+const zonePlace = (z) => (z === STORE_ZONE ? 'Storefront / 门店' : isStoreZone(z) ? `Storefront / 门店 ${zoneLabel(z)}` : `Inventory / 后面 ${zoneLabel(z)}`)
 
 // Where a sold row went: the online marker names the shop and order, otherwise the room and what the register wrote.
 function soldWhere(r) {
