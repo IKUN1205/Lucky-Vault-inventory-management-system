@@ -1,6 +1,6 @@
 // node scratchpad/stock_zones_test.mjs   — the zone names of the page, the database and the plan rule agree (Will 11/11: Dragon Ball and One Piece zones)
 import { readFileSync } from 'fs'
-import { ZONES, ZONE_GROUPS, ZONE_PATTERN, BATCH_ZONE_PATTERN, STOCK_BRANDS, UNSORTED, STORE_ZONE, STORE_ZONES, STORE_ZONE_MAX, zoneMax, zoneRank, isBigZone, isStoreZone, isOverLimit, planZoneSubmit, zoneLabel, zoneState } from '../src/lib/stockCheck.js'
+import { ZONES, ZONE_GROUPS, ZONE_PATTERN, BATCH_ZONE_PATTERN, STOCK_BRANDS, UNSORTED, STORE_ZONE, STORE_ZONES, STORE_ZONE_MAX, zoneMax, zoneRank, isBigZone, isStoreZone, isOverLimit, planZoneSubmit, zoneLabel, zoneState, nextZone, showcasesLeft, submitZones } from '../src/lib/stockCheck.js'
 
 let pass = 0, fail = 0
 const ok = (name, cond, extra = '') => { if (cond) pass++; else { fail++; console.log('FAIL', name, extra) } }
@@ -71,6 +71,42 @@ ok('rank: small zones, batches, Unsorted, SC1-SC4, Store', order.join() === 'A1,
 ok('rank: the old zones keep their order', [...ZONES].every((z, i) => zoneRank(z) === i) && zoneRank('12/4') < zoneRank(UNSORTED) && zoneRank(UNSORTED) < zoneRank(STORE_ZONE))
 ok('a showcase holds the store limit', STORE_ZONES.every(z => zoneMax(z) === STORE_ZONE_MAX) && zoneMax(STORE_ZONE) === STORE_ZONE_MAX && !isOverLimit('SC1', STORE_ZONE_MAX) && isOverLimit('SC1', STORE_ZONE_MAX + 1))
 ok('isBigZone unchanged in this step', isBigZone(STORE_ZONE) && isBigZone(UNSORTED) && !STORE_ZONES.some(isBigZone))
+
+// Will 12/15 (D-20261215-07): the first showcase round. Every store card is recorded in 'Store'; a showcase count moves it out.
+const sr = (q) => [{ id: 'r' + q, quantity: q, status: 'in_inventory' }]
+const quiet = (pl) => pl.fixes.length === 0 && pl.zeroed.length === 0 && pl.raised.length === 0 && pl.people.length === 0
+const zq = (pl, id) => Object.fromEntries((pl.changes.get(id) || []).map(c => [c.zone, c.qty]))
+p = planZoneSubmit({ submit: new Set(['SC1']), scans: new Map([['SC1|X', 1]]), ledger: new Map([['Store|X', { qty: 1, at: '2026-12-02' }]]), rows: new Map([['X', sr(1)]]) })
+ok('Store 1, SC1 scans 1: stock stays, the card leaves Store', quiet(p) && zq(p, 'X').SC1 === 1 && zq(p, 'X').Store === 0, JSON.stringify([...p.changes]))
+p = planZoneSubmit({ submit: new Set(['SC1']), scans: new Map([['SC1|X', 1]]), ledger: new Map([['Store|X', { qty: 2, at: '2026-12-02' }]]), rows: new Map([['X', sr(2)]]) })
+ok('stock 2, Store 2, SC1 scans 1: one stays in Store with its old date', quiet(p) && zq(p, 'X').SC1 === 1 && zq(p, 'X').Store === 1 && p.changes.get('X').find(c => c.zone === 'Store').at === '2026-12-02', JSON.stringify([...p.changes]))
+p = planZoneSubmit({ submit: new Set(['SC1', 'SC2']), scans: new Map([['SC1|X', 1], ['SC2|X', 1]]), ledger: new Map([['SC2|X', { qty: 1, at: '2026-12-15' }], ['Store|X', { qty: 1, at: '2026-12-02' }]]), rows: new Map([['X', sr(2)]]) })
+ok('second showcase submitted later: Store gives up the second copy too', quiet(p) && zq(p, 'X').SC1 === 1 && zq(p, 'X').Store === 0, JSON.stringify([...p.changes]))
+p = planZoneSubmit({ submit: new Set(['SC1']), scans: new Map([['SC1|X', 1]]), ledger: new Map([['Store|X', { qty: 1, at: '2026-12-02' }]]), rows: new Map([['X', sr(1)]]), recentlySold: new Set(['X']) })
+ok('sold lately: Store is left alone', quiet(p) && zq(p, 'X').SC1 === 1 && !('Store' in zq(p, 'X')), JSON.stringify([...p.changes]))
+p = planZoneSubmit({ submit: new Set(['SC1']), scans: new Map([['SC1|X', 2]]), ledger: new Map([['Store|X', { qty: 1, at: '2026-12-02' }]]), rows: new Map([['X', sr(1)]]) })
+ok('SC1 scans more than stock: listed with a box, never raised by itself', p.raised.length === 1 && p.holdUnlessTicked.has('X') && p.fixes.length === 0)
+p = planZoneSubmit({ submit: new Set(['SC1']), scans: new Map([['SC1|Y', 1]]), ledger: new Map(), rows: new Map() })
+ok('scanned in a showcase, no store row: listed as extra, nothing written to stock', p.extras.length === 1 && p.extras[0].id === 'Y' && quiet(p))
+// Store may only be submitted once the four showcases are done: its records are all that protect a showcase not counted yet.
+const led = new Map([['Store|X', { qty: 2, at: '2026-12-02' }], ['Store|Z', { qty: 1, at: '2026-12-02' }]])
+const room = [...STORE_ZONES, STORE_ZONE]
+const recs = new Set(['Store'])
+let sub = submitZones({ roomZones: room, done: new Set(['SC1', 'SC2', 'SC4', 'Store']), withScans: new Set(['SC1']), withRecords: recs })
+ok('SC3 not done: Store stays out of the submit', sub.has('SC1') && !sub.has('Store') && showcasesLeft(new Set(['SC1', 'SC2', 'SC4', 'Store'])).join() === 'SC3')
+p = planZoneSubmit({ submit: sub, scans: new Map([['SC1|X', 1]]), ledger: led, rows: new Map([['X', sr(2)], ['Z', sr(1)]]), finishing: true })
+ok('SC3 not done, round finished: nothing lowered (second copy may be in SC3)', quiet(p) && zq(p, 'X').Store === 1 && !p.changes.has('Z'), JSON.stringify([p.fixes, p.zeroed]))
+sub = submitZones({ roomZones: room, done: new Set([...STORE_ZONES, 'Store']), withScans: new Set(['SC1']), withRecords: recs })
+ok('all four done + Store done: Store goes in', sub.has('Store') && sub.has('SC1') && !sub.has('SC2') && showcasesLeft(new Set(STORE_ZONES)).length === 0)
+p = planZoneSubmit({ submit: sub, scans: new Map([['SC1|X', 1]]), ledger: led, rows: new Map([['X', sr(2)], ['Z', sr(1)]]), finishing: true })
+ok('all done: the copy not found lowers 2 to 1, the card not found is listed to go to 0 with a box', p.fixes.length === 1 && p.fixes[0].id === 'X' && p.fixes[0].to === 1 && p.zeroed.length === 1 && p.zeroed[0].id === 'Z' && p.holdUnlessTicked.has('Z') && zq(p, 'X').Store === 0, JSON.stringify([p.fixes, p.zeroed]))
+sub = submitZones({ roomZones: room, done: new Set(STORE_ZONES), withScans: new Set(['SC1']), withRecords: recs })
+p = planZoneSubmit({ submit: sub, scans: new Map([['SC1|X', 1]]), ledger: led, rows: new Map([['X', sr(2)], ['Z', sr(1)]]), finishing: true })
+ok('all four done, Store not marked done: its records stay, nothing lowered', !sub.has('Store') && quiet(p) && zq(p, 'X').Store === 1)
+sub = submitZones({ roomZones: [...ZONES, UNSORTED], done: new Set(['A1', UNSORTED]), withScans: new Set(['A1']), withRecords: new Set([UNSORTED]) })
+ok('Inventory submits as before', [...sub].join() === 'A1,Unsorted')
+ok('next zone: showcase to showcase, never A1', nextZone('SC1') === 'SC2' && nextZone('SC3') === 'SC4' && nextZone('SC4') === null && nextZone(STORE_ZONE) === null && nextZone(UNSORTED) === null)
+ok('next zone: Inventory as before', nextZone('A1') === 'A2' && nextZone('J5') === ZONES[50] && nextZone(ZONES[ZONES.length - 1]) === null && nextZone('12/4') === null)
 
 console.log(`${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

@@ -61,7 +61,7 @@ export const STOCK_BRANDS = ['Pokemon', 'One Piece', 'Dragon Ball Fusion World']
 export const UNSORTED = 'Unsorted'        // Gary 11/05: Inventory has one big zone for cards not in a small zone yet
 export const STORE_ZONE = 'Store'         // Gary 11/05: the store has no small zones, one big zone
 // 2026-12-15, Will 12/15 (D-20261215-05): Front Store singles are kept in 4 showcases, SC1-SC4; stock check and moves go by showcase.
-// 'Store' stays: a card in the store not given a showcase yet. This step only names them: the page, sales and moves still use 'Store'
+// 'Store' stays: a card in the store not given a showcase yet (every store card before the first showcase round)
 // (scripts/stock_zones_showcase_migration.sql must run first). A showcase holds the store's limit for now.
 export const STORE_ZONES = ['SC1', 'SC2', 'SC3', 'SC4']
 export const isStoreZone = (z) => z === STORE_ZONE || STORE_ZONES.includes(z)
@@ -73,6 +73,19 @@ export const RECENT_SALE_DAYS = 3         // a copy sold this recently may still
 export const isBigZone = (z) => z === UNSORTED || z === STORE_ZONE
 export const zoneMax = (z) => (isStoreZone(z) ? STORE_ZONE_MAX : isBigZone(z) ? BIG_ZONE_MAX : ZONE_MAX)
 export const isOverLimit = (z, count) => count > zoneMax(z)
+// Will 12/15: the zone that opens after this one is done. A showcase leads to the next showcase, never into Inventory's zones.
+export const nextZone = (z) => {
+  const list = STORE_ZONES.includes(z) ? STORE_ZONES : ZONES.includes(z) ? ZONES : null
+  return (list && list[list.indexOf(z) + 1]) || null
+}
+// 'Store' holds every store card until its showcase has been counted. Closing it says "the cards still recorded here were not
+// found", which is only true once all four showcases are done: until then it stays out of every submit and cannot be marked done.
+export const showcasesLeft = (done) => STORE_ZONES.filter(z => !done.has(z))
+// The zones one submit holds: every done zone of the round with scans or records. 'Store' waits for the four showcases.
+export const submitZones = ({ roomZones, done, withScans, withRecords }) => {
+  const storeWaits = roomZones.some(z => STORE_ZONES.includes(z)) && showcasesLeft(done).length > 0
+  return new Set(roomZones.filter(z => done.has(z) && (withScans.has(z) || withRecords.has(z)) && !(z === STORE_ZONE && storeWaits)))
+}
 export const dayOf = (at) => new Date(at).toLocaleDateString('en-CA')
 
 // Gary 11/05: stock is kept by zone. A submit replaces only the zones submitted; every other zone keeps what
@@ -105,7 +118,7 @@ export function planZoneSubmit({ submit, scans, ledger, rows, names = new Map(),
   const scanOf = new Map()       // id -> { zone: qty } of the submitted zones
   const oldOf = new Map()        // id -> { zone: { qty, at } } of the submitted zones
   const othersOf = new Map()     // id -> copies in zones not in this submit
-  const batchOf = new Map()      // id -> [{ zone, qty, at }] of grading batches: never counted themselves
+  const batchOf = new Map()      // id -> [{ zone, qty, at }] of grading batches (never counted themselves) and of 'Store' while it is not in the submit
   for (const [k, q] of scans) {
     const [z, id] = split(k)
     if (!submit.has(z) || q <= 0) continue
@@ -119,7 +132,8 @@ export function planZoneSubmit({ submit, scans, ledger, rows, names = new Map(),
       oldOf.get(id)[z] = v
     } else {
       othersOf.set(id, (othersOf.get(id) || 0) + (Number(v.qty) || 0))
-      if (isBatchZone(z)) batchOf.set(id, [...(batchOf.get(id) || []), { zone: z, qty: Number(v.qty) || 0, at: v.at }])
+      // Will 12/15: the store's old 'Store' record is a pool too. A card counted in a showcase leaves it, so it is not held twice.
+      if (isBatchZone(z) || z === STORE_ZONE) batchOf.set(id, [...(batchOf.get(id) || []), { zone: z, qty: Number(v.qty) || 0, at: v.at }])
     }
   }
   const sum = (o, f) => Object.values(o || {}).reduce((s, v) => s + f(v), 0)
