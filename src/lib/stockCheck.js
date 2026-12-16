@@ -31,6 +31,7 @@ const ZONE_WORDS = { DB: 'Dragon Ball', BLU: 'Blue', PUR: 'Purple', RED: 'Red', 
 export function zoneLabel(z) {
   if (z === UNSORTED) return 'Unsorted / 未分区'
   if (z === STORE_ZONE) return 'Store / 门店'
+  if (STORE_ZONES.includes(z)) return `Showcase ${z.slice(2)} / 展柜 ${z.slice(2)}`
   const m = /^([A-Z]+)([1-5])$/.exec(z || '')
   return m && ZONE_WORDS[m[1]] ? `${ZONE_WORDS[m[1]]} ${m[2]}` : (z || '')
 }
@@ -47,20 +48,30 @@ export function zoneState({ done, scanned, held }) {
 export const BATCH_ZONE_PATTERN = '^[A-Za-z0-9 ./_-]*[0-9]{1,2}/[0-9]{1,2}[A-Za-z0-9 ./_-]*$'
 export const BATCH_ZONE_LENGTH = 40
 export const isBatchZone = (z) => !!z && z.length <= BATCH_ZONE_LENGTH && new RegExp(BATCH_ZONE_PATTERN).test(z)
-// The order copies leave by a sale or a move: small zones, then batches, then Unsorted, then the store.
-export const zoneRank = (z) => { const i = ZONES.indexOf(z); return i >= 0 ? i : ZONES.length + (isBatchZone(z) ? 0 : z === UNSORTED ? 1 : 2) }
-export const ZONE_PATTERN = '^([A-J][1-5]|DB[1-5]|(BLU|PUR|RED|GRN|YEL|BLK|LD|JPOP)[1-5]|Unsorted|Store)$'
+// The order copies leave by a sale or a move: small zones, then batches, then Unsorted, then the showcases SC1-SC4, then the store.
+export const zoneRank = (z) => {
+  const i = ZONES.indexOf(z)
+  if (i >= 0) return i
+  const s = STORE_ZONES.indexOf(z)
+  return ZONES.length + (isBatchZone(z) ? 0 : z === UNSORTED ? 1 : s >= 0 ? 2 + s : 2 + STORE_ZONES.length)
+}
+export const ZONE_PATTERN = '^([A-J][1-5]|DB[1-5]|(BLU|PUR|RED|GRN|YEL|BLK|LD|JPOP)[1-5]|SC[1-4]|Unsorted|Store)$'
 // The games John checks. Gary 11/04 set Pokemon only; Will 11/11 added the two games that got zones.
 export const STOCK_BRANDS = ['Pokemon', 'One Piece', 'Dragon Ball Fusion World']
 export const UNSORTED = 'Unsorted'        // Gary 11/05: Inventory has one big zone for cards not in a small zone yet
 export const STORE_ZONE = 'Store'         // Gary 11/05: the store has no small zones, one big zone
+// 2026-12-15, Will 12/15 (D-20261215-05): Front Store singles are kept in 4 showcases, SC1-SC4; stock check and moves go by showcase.
+// 'Store' stays: a card in the store not given a showcase yet. This step only names them: the page, sales and moves still use 'Store'
+// (scripts/stock_zones_showcase_migration.sql must run first). A showcase holds the store's limit for now.
+export const STORE_ZONES = ['SC1', 'SC2', 'SC3', 'SC4']
+export const isStoreZone = (z) => z === STORE_ZONE || STORE_ZONES.includes(z)
 export const ZONE_MAX = 120               // Gary: a small zone holds 100-120 singles; more means the zone needs checking again
 export const BIG_ZONE_MAX = 5000          // Gary 11/05: Unsorted 500; Will 11/26 (D-20261126-04): 5000, new Roca cards all go through Unsorted
 export const STORE_ZONE_MAX = 1500        // Gary 11/05: the store
 export const MAX_LOWERED_SHARE = 0.3      // more than this looks like a mistake, not a real loss
 export const RECENT_SALE_DAYS = 3         // a copy sold this recently may still be on the shelf, waiting to be picked
 export const isBigZone = (z) => z === UNSORTED || z === STORE_ZONE
-export const zoneMax = (z) => (z === STORE_ZONE ? STORE_ZONE_MAX : isBigZone(z) ? BIG_ZONE_MAX : ZONE_MAX)
+export const zoneMax = (z) => (isStoreZone(z) ? STORE_ZONE_MAX : isBigZone(z) ? BIG_ZONE_MAX : ZONE_MAX)
 export const isOverLimit = (z, count) => count > zoneMax(z)
 export const dayOf = (at) => new Date(at).toLocaleDateString('en-CA')
 
