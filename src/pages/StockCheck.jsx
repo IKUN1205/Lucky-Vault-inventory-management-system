@@ -568,10 +568,10 @@ export default function StockCheck() {
       const n = (held || []).reduce((s, h) => s + (Number(h.qty) || 0), 0)
       if (n > 0 && !confirm(`Nothing scanned in ${zoneLabel(zone)}, but the records show ${n} cards here. Is it really empty? OK = mark it empty. Cancel = keep its records.\n${zoneLabel(zone)} 没扫到东西，但记录有 ${n} 张。确实空了吗？确定 = 记为空；取消 = 保留记录。`)) return
     }
-    reopening.current.delete(zone)
     const done = [...new Set([...now.zonesDone, zone])]
     const { error } = await supabase.from('stock_check_rounds').update({ zones_done: done }).eq('id', round.id)
     if (error) { addToast(`Could not mark the zone done: ${error.message}`, 'error'); return }
+    reopening.current.delete(zone)     // only once the zone is saved as done (Codex 12/15): a failed save leaves a reopened zone open
     setRound(r => ({ ...r, zones_done: done }))
     const next = nextZone(zone)     // the big zones are a pass of their own
     if (next) await openZone(next)
