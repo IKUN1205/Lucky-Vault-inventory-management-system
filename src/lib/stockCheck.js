@@ -13,7 +13,8 @@ export const labelId = (raw) => {
   return Object.hasOwn(LABEL_ALIASES, id) ? LABEL_ALIASES[id] : id
 }
 
-export const ZONE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']
+// Will 12/18 (LV page)「master的宝可梦分区再帮我做两个新的 字母往后延续2个」: K and L added (K1-K5, L1-L5).
+export const ZONE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L']
 const five = (code) => [1, 2, 3, 4, 5].map(n => `${code}${n}`)
 // Will 11/11 (Gary's permissions): Dragon Ball 1-5; One Piece by its six colours, 1-5 each; one more for One Piece leaders and DON!!, 1-5.
 // The codes are short because the packing slip prints them (lv-finance/single_slip.py). A row is one line of five on the page.
@@ -55,7 +56,7 @@ export const zoneRank = (z) => {
   const s = STORE_ZONES.indexOf(z)
   return ZONES.length + (isBatchZone(z) ? 0 : z === UNSORTED ? 1 : s >= 0 ? 2 + s : 2 + STORE_ZONES.length)
 }
-export const ZONE_PATTERN = '^([A-J][1-5]|DB[1-5]|(BLU|PUR|RED|GRN|YEL|BLK|LD|JPOP)[1-5]|SC[1-4]|Unsorted|Store)$'
+export const ZONE_PATTERN = '^([A-L][1-5]|DB[1-5]|(BLU|PUR|RED|GRN|YEL|BLK|LD|JPOP)[1-5]|SC[1-4]|Unsorted|Store)$'
 // The games John checks. Gary 11/04 set Pokemon only; Will 11/11 added the two games that got zones.
 export const STOCK_BRANDS = ['Pokemon', 'One Piece', 'Dragon Ball Fusion World']
 export const UNSORTED = 'Unsorted'        // Gary 11/05: Inventory has one big zone for cards not in a small zone yet

@@ -5,7 +5,7 @@ import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
 import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, storeWaitsFor, submitZones, resultCsv, zoneLabel, zoneRank, zoneMax, zoneState } from '../lib/stockCheck'
 
-// Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..J5, the game zones and Unsorted. Store: one big zone.
+// Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..L5, the game zones and Unsorted. Store: one big zone.
 // Where he scans a card is where the system says it is. He can submit the zones he has finished at any time:
 // only those zones are replaced, the others keep what they had (stock_zone_qty). Sales and intake go on as usual.
 // Tables: scripts/create_stock_check_tables.sql. Rules: src/lib/stockCheck.js.
@@ -1199,7 +1199,7 @@ function StockPendingSales({ addToast, user }) {
 
 const changeZoneQty = (zone, id, delta, userId) => changeZoneQtyAt(INVENTORY_ROOM, zone, id, delta, userId)
 
-// Put away: Gary 11/05. A card goes into one zone A1..J5 without rescanning the zone. Only the zone record changes, stock does not.
+// Put away: Gary 11/05. A card goes into one zone A1..L5 without rescanning the zone. Only the zone record changes, stock does not.
 // A copy recorded in Unsorted comes out of Unsorted. A copy with no room in the books waits for a person on the page: a pop-up would
 // take the Enter of the next scan as its answer.
 
