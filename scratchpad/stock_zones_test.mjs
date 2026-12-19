@@ -6,9 +6,9 @@ let pass = 0, fail = 0
 const ok = (name, cond, extra = '') => { if (cond) pass++; else { fail++; console.log('FAIL', name, extra) } }
 
 const re = new RegExp(ZONE_PATTERN)
-ok('105 small zones (Will 12/18: K and L)', ZONES.length === 105, ZONES.length)
+ok('115 small zones (Will 12/18: K, L, M, N)', ZONES.length === 115, ZONES.length)
 ok('no zone twice', new Set(ZONES).size === ZONES.length)
-ok('the 60 Pokemon zones first (A-L)', ZONES.slice(0, 60).join() === 'ABCDEFGHIJKL'.split('').flatMap(l => [1, 2, 3, 4, 5].map(n => l + n)).join())
+ok('the 70 Pokemon zones first (A-N)', ZONES.slice(0, 70).join() === 'ABCDEFGHIJKLMN'.split('').flatMap(l => [1, 2, 3, 4, 5].map(n => l + n)).join())
 ok('Dragon Ball 1-5', ['DB1', 'DB2', 'DB3', 'DB4', 'DB5'].every(z => ZONES.includes(z)))
 for (const c of ['BLU', 'PUR', 'RED', 'GRN', 'YEL', 'BLK', 'LD', 'JPOP']) ok(`One Piece ${c} 1-5`, [1, 2, 3, 4, 5].every(n => ZONES.includes(c + n)))
 ok('every zone passes the pattern', [...ZONES, ...STORE_ZONES, UNSORTED, STORE_ZONE].every(z => re.test(z)), [...ZONES, ...STORE_ZONES].filter(z => !re.test(z)).join())
@@ -20,7 +20,7 @@ const pageZones = [...ZONES, ...STORE_ZONES]   // Will 12/15: the showcases SC1-
 ok('the pattern lets in only the page zones', tries.filter(t => re.test(t)).every(t => pageZones.includes(t)), tries.filter(t => re.test(t) && !pageZones.includes(t)).join())
 // 11/24: the newest migration carries the live pattern; the older files hold the patterns they set at their time.
 // 12/15: the newest is the showcase one; its stock_zone_qty check also keeps the batch alternative (stock_zones_batch_migration.sql).
-for (const f of ['scripts/stock_zones_kl_migration.sql']) {     // 12/18: the newest is K / L
+for (const f of ['scripts/stock_zones_mn_migration.sql']) {     // 12/18: the newest is M / N
   const found = [...readFileSync(new URL('../' + f, import.meta.url), 'utf8').matchAll(/zone ~ '([^']+)'/g)].map(m => m[1])
   ok(`${f} has the pattern twice and the batch pattern once`, found.length === 3 && found[0] === ZONE_PATTERN && found[1] === ZONE_PATTERN && found[2] === BATCH_ZONE_PATTERN, found.join(' | '))
 }
@@ -53,7 +53,7 @@ ok('JPOP0 / JPOP6 / JPO1 refused', !['JPOP0', 'JPOP6', 'JPO1', 'JP1'].some(z => 
 ok('label: Pokemon zones as they are', zoneLabel('A1') === 'A1' && zoneLabel('J5') === 'J5')
 ok('label: big zones', zoneLabel(UNSORTED).startsWith('Unsorted') && zoneLabel(STORE_ZONE).startsWith('Store'))
 ok('every zone has a label, all different', new Set(ZONES.map(zoneLabel)).size === ZONES.length && ZONES.every(z => zoneLabel(z)))
-ok('no label is a code of the pattern except Pokemon', ZONES.filter(z => new RegExp(ZONE_PATTERN).test(zoneLabel(z))).every(z => /^[A-L][1-5]$/.test(z)))
+ok('no label is a code of the pattern except Pokemon', ZONES.filter(z => new RegExp(ZONE_PATTERN).test(zoneLabel(z))).every(z => /^[A-N][1-5]$/.test(z)))
 ok('state: finished = done', zoneState({ done: true, scanned: 0, held: 5 }) === 'done')
 ok('state: nothing scanned, nothing recorded = empty', zoneState({ done: false, scanned: 0, held: 0 }) === 'empty')
 ok('state: recorded, not finished = todo', zoneState({ done: false, scanned: 0, held: 3 }) === 'todo')
@@ -106,7 +106,7 @@ ok('all four done, Store not marked done: its records stay, nothing lowered', !s
 sub = submitZones({ roomZones: [...ZONES, UNSORTED], done: new Set(['A1', UNSORTED]), withScans: new Set(['A1']), withRecords: new Set([UNSORTED]) })
 ok('Inventory submits as before', [...sub].join() === 'A1,Unsorted')
 ok('next zone: showcase to showcase, never A1', nextZone('SC1') === 'SC2' && nextZone('SC3') === 'SC4' && nextZone('SC4') === null && nextZone(STORE_ZONE) === null && nextZone(UNSORTED) === null)
-ok('next zone: Inventory as before', nextZone('A1') === 'A2' && nextZone('J5') === 'K1' && nextZone('L5') === ZONES[60] && nextZone(ZONES[ZONES.length - 1]) === null && nextZone('12/4') === null)
+ok('next zone: Inventory as before', nextZone('A1') === 'A2' && nextZone('J5') === 'K1' && nextZone('L5') === 'M1' && nextZone('N5') === ZONES[70] && nextZone(ZONES[ZONES.length - 1]) === null && nextZone('12/4') === null)
 
 // Codex 12/15: the store is submitted whole
 ok('store waits for the showcases left', storeWaitsFor(room, new Set(['SC1', 'SC2'])).join() === 'SC3,SC4' && storeWaitsFor(room, new Set(STORE_ZONES)).length === 0)
