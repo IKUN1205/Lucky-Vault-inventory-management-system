@@ -158,7 +158,7 @@ const canLock = () => Boolean(navigator.locks?.request)
 // One submit per room at a time.
 const withRoomLock = (locationId, fn) =>
   navigator.locks.request(`lv-count:${locationId}`, { ifAvailable: true }, lock => (lock ? fn() : 'busy'))
-// Looking at the stored draft and writing it is one step: two tabs take turns.
+// Two tabs opening the same sheet take turns, so the second one finds the id the first one made.
 const withDraftLock = (locationId, counterId, fn) => navigator.locks.request(`lv-count-draft:${locationId}:${counterId}`, fn)
 
 export default function StreamCounts() {
@@ -476,20 +476,25 @@ export default function StreamCounts() {
     setSheet({ key, draft, restored })
   }
 
-  const startOver = () => withDraftLock(form.location_id, form.counted_by_id, () => {
+  const startOver = () => {
     const draft = emptyDraft(form.counted_by_id, inventory)
     showSheet(draft, saveDraft(form.location_id, draft), false)
-  })
+  }
 
   // Has another tab of this browser done something with this count since this one last looked? An older tab must neither
-  // write over that nor submit without it: it shows what the other one left, or stops if the count is gone.
+  // write over that nor submit without it: it shows what the other one left, or stops if the count is being submitted
+  // there, or has been.
   const followOther = (counterId) => {
-    if (storedRev(form.location_id, counterId) === draftRev.current) return false
+    const sending = loadPending(form.location_id)?.id === countId.current
+    if (!sending && storedRev(form.location_id, counterId) === draftRev.current) return false
     const there = storedDraft(form.location_id, counterId)
-    if (!there) {
+    if (sending || !there) {
       sheetKey.current = null
+      setUnfinished(listPending())
       setStep(1)
-      addToast('This count was already submitted from another tab. Press Start Count for a new one.', 'info', { duration: 9000 })
+      addToast(sending
+        ? 'This count is being submitted from another tab, so it cannot be changed here any more. What you just typed is not in it.'
+        : 'This count was already submitted from another tab. Press Start Count for a new one.', 'info', { duration: 15000 })
       return true
     }
     const draft = loadDraft(form.location_id, counterId, inventory)
@@ -507,14 +512,16 @@ export default function StreamCounts() {
   }, [inventory, carriedSurplus, surplusUnknown])
   const images = useCountImages(inventory)
   const recheckIds = (counts) => rowsToRecheck(inventory, counts, carriedSurplus, surplusUnknown)
+  // Looking and writing happen in one go, with nothing to wait for in between: the number is stored before the screen shows
+  // it, so a page closed right after a digit loses nothing.
   // key = the sheet these numbers were typed on. One that has been replaced meanwhile has nothing more to store.
-  const keepDraft = (d, key) => withDraftLock(form.location_id, d.counter_id, () => {
+  const keepDraft = (d, key) => {
     if (key !== sheetKey.current || followOther(d.counter_id)) return true
     // Only the cursor moved on an empty sheet. Storing that would look like news to the other tabs.
     if (!worthKeeping(d) && storedDraft(form.location_id, d.counter_id)?.blank) return true
     draftRev.current = saveDraft(form.location_id, { ...d, count_id: countId.current }) || null
     return draftRev.current !== null
-  })
+  }
 
   const handleSubmitCount = async (draft) => {
     const { counts, extras, notes: typedNotes } = draft
@@ -524,6 +531,7 @@ export default function StreamCounts() {
     // dropped every keystroke zeroed a whole room); this is the same rule once more, next to the write.
     if (busy.current || !inventory.length || blanksOf(inventory, counts).length) return
     if (followOther(draft.counter_id)) return
+    const pressedOn = sheetKey.current
 
     // ---- Stale-room guard (L3) ----
     // If this room hasn't been counted in a long time, ANOTHER streamer
@@ -670,12 +678,14 @@ export default function StreamCounts() {
       })
       const outcome = await withRoomLock(form.location_id, async () => {
         if (loadPending(form.location_id)) return 'busy'   // another tab is on it, or left one unfinished
-        return writeAndReport(job, false, changed)
+        // Corrected in another tab since the button was pressed: that is what the sheet shows now, and not what is in `job`.
+        if (sheetKey.current !== pressedOn || followOther(draft.counter_id)) return 'other'
+        return writeAndReport(job, false, changed)         // its first act is to store the job, which closes the other tabs
       })
       if (outcome === 'moved') {
         // The stock of this room changed after this sheet was opened: goods were moved, or somebody else filed a count.
         // Read it again; the numbers stay, except on the rows that changed.
-        await keepDraft(draft, sheetKey.current)
+        keepDraft(draft, sheetKey.current)
         const next = await openSheet({ location_id: form.location_id, streamer_id: form.streamer_id, counted_by_id: form.counted_by_id })
         if (!next) setStep(1)
         else addToast(next.recheck.some(id => !next.counts[id])

@@ -376,6 +376,21 @@ with sync_playwright() as pw:
         one.locator(f'[data-count="{ids[0]}"]').focus(); one.keyboard.type('7'); one.wait_for_timeout(150); s.p = two; two.locator(f'[data-count="{ids[1]}"]').focus(); two.keyboard.type('3'); two.get_by_text('changed in another tab').wait_for()
         two.get_by_role('button', name='Start over').first.click(); two.wait_for_timeout(200); s.p = one; one.locator(f'[data-count="{ids[2]}"]').focus(); one.get_by_text('changed in another tab').wait_for()
         check('started over in one tab: the old numbers do not come back from the other one', not any(vals(one)), vals(one)); one.reload(); s.start(PACK, goto=False); check('nor after a refresh', not any(vals(one)), vals(one)); s.close()
+        # Corrected in the second tab while the first one is submitting.
+        ctl('reset', {}); s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; SHEET = set(fill_desk(s, less(b))); s.page(); two = s.p; s.start(PACK); ids = order(s); had = vals(two)
+        plan(700); s.p = one; go(s).click(); one.wait_for_timeout(300); two.locator(f'[data-count="{ids[0]}"]').focus(); two.keyboard.type('9'); two.get_by_text('What you just typed is not in it').wait_for()
+        check('a correction while the other tab submits is refused out loud', two.locator('[data-sheet]').count() == 0 and len(had) == len(ids)); done(s); plan()
+        check('the count is filed as it was submitted, once', len(counts()) == 1 and not applied(PACK, b, less(b))); s.close()
+        # Corrected in the second tab while the first one is asking about the stale room.
+        ctl('reset', {}); [ctl('patch', {'table': 'stream_counts', 'id': c['id'], 'set': {'count_time': '2026-01-01T00:00:00+00:00'}}) for c in START['stream_counts'] if c['location_id'] == room_id(PACK)]
+        s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; fill_desk(s, less(b)); s.page(); two = s.p; s.start(PACK); ids = order(s)
+        key = two.evaluate("Object.keys(localStorage).find(k=>k.startsWith('lv_count_draft'))")
+        one.evaluate("([k,id])=>{window.confirm=()=>{const d=JSON.parse(localStorage.getItem(k));d.counts[id]='0';d.rev='elsewhere';localStorage.setItem(k,JSON.stringify(d));return true}}", [key, ids[0]])
+        s.p = one; go(s).click(); one.get_by_text('changed in another tab').wait_for(); check('corrected while the question is open: nothing is sent, the correction is shown', not counts() and one.locator(f'[data-count="{ids[0]}"]').input_value() == '0', (len(counts()), one.locator(f'[data-count="{ids[0]}"]').input_value(), s.errors)); s.close()
+        # Closed right after a digit.
+        ctl('reset', {}); s = Session(pw, 1440, 900); s.start(PACK); p = s.p; k = order(s)[0]
+        kept = p.evaluate("id=>{const e=document.querySelector(`[data-count='${id}']`);const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(e,'9');e.dispatchEvent(new InputEvent('input',{bubbles:true,data:'9',inputType:'insertText'}));return new Promise(r=>queueMicrotask(()=>r(Object.entries(localStorage).filter(([k])=>k.startsWith('lv_count_draft')).map(([,v])=>JSON.parse(v).counts[id]))))}", k)
+        check('a digit is stored in the same breath as it is typed', kept == ['9'], kept); s.close()
         # Both opened in the same moment: whoever comes second works on the count of the first.
         for n in range(5):
             ctl('reset', {}); s = Session(pw, 1440, 900); tabs = []
@@ -484,6 +499,10 @@ with sync_playwright() as pw:
             p.keyboard.type(code, delay=8); p.wait_for_timeout(120)
             check(f'{typed}, then a scan: the number stays and only the barcode is searched', p.get_by_placeholder('Search or scan').input_value() == code, p.get_by_placeholder('Search or scan').input_value())
             p.keyboard.press('Escape'); p.get_by_placeholder('Search or scan').fill(''); p.wait_for_timeout(100); check('  still there', p.locator(f'[data-count="{ids[1]}"]').input_value() == typed, p.locator(f'[data-count="{ids[1]}"]').input_value()); s.close()
+        for typed in ('12345', '10'):
+            s = Session(pw, 1440, 900); p = s.p; s.start(PACK); ids = order(s); box = p.locator(f'[data-count="{ids[1]}"]'); box.focus(); p.keyboard.type(typed); p.wait_for_timeout(250); p.keyboard.press('Shift+ArrowLeft')
+            p.keyboard.type(code, delay=8); p.wait_for_timeout(120); q = p.get_by_label('Search or scan').input_value(); p.keyboard.press('Escape'); p.wait_for_timeout(100)
+            check(f'{typed} with its last digit selected, then a scan: the same', q == code and box.input_value() == typed, (q, box.input_value())); s.close()
         s = Session(pw, 1440, 900); p = s.p; s.start(PACK); ids = order(s); box = p.locator(f'[data-count="{ids[1]}"]'); box.focus(); p.keyboard.type('12345'); p.wait_for_timeout(250); p.keyboard.type('6'); p.wait_for_timeout(250)
         check('a sixth digit typed by hand is not taken', box.input_value() == '12345' and p.evaluate('document.activeElement.dataset.count') == ids[1], box.input_value()); s.close()
 

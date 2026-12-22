@@ -47,7 +47,7 @@ export default function CountSheet({
     if (!live.current.submitting) setD(p => ({ ...p, ...(typeof patch === 'function' ? patch(p) : patch) }))
   }, [])
   const [kept, setKept] = useState(true)       // false: this browser could not store the numbers
-  useEffect(() => { if (d !== initial) onDraft(d).then(setKept, () => setKept(false)) }, [d])
+  useEffect(() => { if (d !== initial) setKept(onDraft(d)) }, [d])
 
   const { counts, extras, notes, recheck, skipped } = d
   const byId = useMemo(() => new Map(rows.map((r, i) => [r.product_id, { inv: r, no: i + 1, text: searchText(r.product) }])), [rows])
@@ -113,14 +113,16 @@ export default function CountSheet({
 
   // Handlers that never change, so the rows stay memoised.
   const on = useMemo(() => ({
-    change: (id, raw, data) => {
+    change: (id, raw, { data, inputType }) => {
       if (live.current.submitting || scan.busy()) return
       const v = raw.trim()
       if (v !== '' && !isFilled(v)) return
       const shown = live.current.d.counts[id] ?? ''
-      // One digit was put in: at the end, or over a selected number. (`data` is what was typed; nothing on a deletion.)
+      // One digit was put in: anywhere in the number, or over all or part of it. (`data` is what was typed. Some phone
+      // keyboards also fill it on a deletion, but do not call that insertText.)
       const digit = /\d$/.exec(data || '')?.[0]
-      const run = digit && (v.length > shown.length || v.length === 1) ? scan.digit(digit, shown) : (scan.reset(), '')
+      const put = digit && (inputType === 'insertText' || v.length > shown.length || v.length === 1)
+      const run = put ? scan.digit(digit, shown) : (scan.reset(), '')
       if (v.length > MAX_DIGITS || run.length > MAX_DIGITS) {
         // Nobody has 100,000 packs: a scanner went off while a count box was focused. Put back the number from before the
         // scan and search. Pasted: nobody knows which part was the count, so the box is empty again.

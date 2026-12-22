@@ -342,6 +342,12 @@ console.log('undo')
   w.plan.write = ['twice']; w.after(w.io, 'readQuantities', () => w.move('b', 1))
   const note = w.io.noteLeft; w.io.noteLeft = async (q) => { await note(q); q.view.leftCut = 2 }
   w.plan.removeHeader = ['lost']; const r = await back(p, w.io); const q = w.reload(); const again = await back(q, w.io)
+  {
+    const v = world(S()); await go(v.start(D), v.io); const u = v.undo(); v.after(v.io, 'readQuantities', () => v.move('b', 1))
+    const n = v.io.noteLeft; v.io.noteLeft = async (q) => { await n(q); q.view.leftCut = 2; v.log.full = true }
+    const first = await back(u, v.io); const alive = !v.db.heads.get('c1').deleted; v.log.full = false; v.io.noteLeft = async (q) => { await n(q); q.view.leftCut = 2 }
+    const x = v.reload(); eq('undo: the storage is full at that moment: the count stays until it is stored', [first, alive, await back(x, v.io), x.view.leftCut, stock(v)], ['CountUnfinished', true, 'ok', 2, { ...S(), b: 19 }])
+  }
   eq('undo: what was cut from the notes survives a refresh', [r, again, q.view.leftCut, why(q).filter(x => x === 'changed').length], ['CountUnfinished', 'ok', 2, 1])
 }
 {

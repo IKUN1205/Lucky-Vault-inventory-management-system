@@ -58,11 +58,11 @@ export const newRow = (product_id, delta, was = { inv: null, before: null, at: n
   ({ product_id, delta, ...was, stamp: null, sent: false, state: 'todo' })
 
 const leave = (row, why, now = null) => { row.state = 'manual'; row.why = why; row.now = now }
-// Our mark: later than the stamp it replaces, whatever this device's clock says, by a random part of a second down to the
-// microsecond (which is what the database keeps). A million possibilities, so no other phone makes the same one.
+// Our mark: later than the stamp it replaces, whatever this device's clock says, by up to two random seconds down to the
+// microsecond (which is what the database keeps). Two million possibilities, so no other phone makes the same one.
 const dice = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n
 const stampAfter = (at) =>
-  new Date(Math.max(Date.now(), Date.parse(at) || 0) + 1 + dice(997)).toISOString().replace('Z', `${String(dice(1000)).padStart(3, '0')}Z`)
+  new Date(Math.max(Date.now(), Date.parse(at) || 0) + 1 + dice(1999)).toISOString().replace('Z', `${String(dice(1000)).padStart(3, '0')}Z`)
 // The same moment to the microsecond, however it is written: the database drops trailing zeros, Date.parse the last three.
 const micros = (t) => (/\.(\d+)/.exec(t)?.[1] || '').padEnd(6, '0').slice(0, 6)
 export const sameMoment = (a, b) => Date.parse(a) === Date.parse(b) && micros(a) === micros(b)
@@ -127,7 +127,9 @@ async function settleRows(p, io, { passes, pause, settled }) {
   if (left(p)) throw new CountUnfinished(`${left(p)} stock updates are not finished`)
   if (p.rows.some(needsCheck)) {
     await need(io.noteLeft(p))
-    io.save()                               // what did not fit in the notes has to be said, also after a refresh
+    // What did not fit in the notes has to be said, also after a refresh. An Undo removes the count next, and then there is
+    // no second chance: it waits until this is stored.
+    if (io.save() === false && p.kind === 'undo') throw new CountUnfinished('this browser could not store the undo')
   }
 }
 

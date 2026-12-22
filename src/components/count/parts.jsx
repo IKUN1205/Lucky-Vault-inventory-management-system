@@ -76,7 +76,7 @@ export const CountRow = memo(function CountRow({ inv, no, value, active, mark, t
         data-count={id}
         disabled={locked}
         value={value}
-        onChange={(e) => on.change(id, e.target.value, e.nativeEvent.data)}
+        onChange={(e) => on.change(id, e.target.value, e.nativeEvent)}
         onFocus={(e) => on.focus(id, e.target)}
         onKeyDown={(e) => on.key(id, e)}
         className={`!w-[68px] shrink-0 !px-1 !py-2 text-center text-lg font-semibold tabular-nums lg:!w-24
