@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { useAuth } from '../lib/AuthContext'
 import {
   Package,
   ShoppingCart,
@@ -20,126 +21,63 @@ import {
   ChevronRight
 } from 'lucide-react'
 
-const actions = [
-  { 
-    path: '/stream-counts', 
-    label: 'Stream Counts', 
-    icon: ClipboardList, 
-    color: 'from-vault-gold to-amber-600'
-  },
-  { 
-    path: '/add-product', 
-    label: 'Add New Product', 
-    icon: Plus, 
-    color: 'from-emerald-500 to-emerald-700'
-  },
-  { 
-    path: '/purchased-items', 
-    label: 'Purchased Items', 
-    icon: ShoppingCart, 
-    color: 'from-blue-500 to-blue-700' 
-  },
-  { 
-    path: '/expenses', 
-    label: 'Business Expenses', 
-    icon: Receipt, 
-    color: 'from-purple-500 to-purple-700' 
-  },
-  { 
-    path: '/intake', 
-    label: 'Intake to Master', 
-    icon: Package, 
-    color: 'from-cyan-500 to-cyan-700' 
-  },
-  { 
-    path: '/move-inventory', 
-    label: 'Move Inventory', 
-    icon: ArrowRightLeft, 
-    color: 'from-orange-500 to-orange-700' 
-  },
-  { 
-    path: '/break-box', 
-    label: 'Break Box', 
-    icon: Box, 
-    color: 'from-pink-500 to-pink-700' 
-  },
-  { 
-    path: '/grading', 
-    label: 'Send to Grading', 
-    icon: Diamond, 
-    color: 'from-indigo-500 to-indigo-700' 
-  },
-  { 
-    path: '/storefront-sale', 
-    label: 'Storefront Sale', 
-    icon: DollarSign, 
-    color: 'from-green-500 to-green-700' 
-  },
-  { 
-    path: '/inventory', 
-    label: 'View Inventory', 
-    icon: Eye, 
-    color: 'from-slate-500 to-slate-700' 
-  },
-  { 
-    path: '/high-value', 
-    label: 'High Value Tracking', 
-    icon: Star, 
-    color: 'from-yellow-500 to-amber-600'
-  },
-  { 
-    path: '/reports', 
-    label: 'Reports', 
-    icon: BarChart3, 
-    color: 'from-red-500 to-red-700'
-  },
+const jobs = [
+  { path: '/move-inventory', label: 'Move', hint: 'Send stock to a room', icon: ArrowRightLeft },
+  { path: '/intake', label: 'Receive', hint: 'Check in a delivery', icon: Package },
+  { path: '/inventory', label: 'View stock', hint: 'What each room holds', icon: Eye },
+  { path: '/storefront-sale', label: 'Store sale', hint: 'Ring up a customer', icon: DollarSign },
+  { path: '/stream-counts', label: 'Stream count', hint: 'Count after a show', icon: ClipboardList },
+]
+
+const more = [
+  { path: '/break-box', label: 'Break box', icon: Box },
+  { path: '/add-product', label: 'Add product', icon: Plus },
+  { path: '/grading', label: 'Send to grading', icon: Diamond },
+  { path: '/high-value', label: 'High value', icon: Star },
+  { path: '/expenses', label: 'Expenses', icon: Receipt },
+  { path: '/reports', label: 'Reports', icon: BarChart3 },
 ]
 
 export default function Dashboard() {
+  const { user, hasAccess } = useAuth()
+  const canOpen = (a) => hasAccess(a.path)
   return (
     <div className="fade-in">
-      {/* Header */}
-      <div className="mb-6">
-        <h1 className="font-display text-3xl font-bold text-white mb-2">
-          Welcome to Lucky Vault
-        </h1>
-        <p className="text-gray-400">What do you want to do today?</p>
-      </div>
+      <h1 className="font-display text-2xl font-bold text-white mb-5 pl-12 lg:pl-0">
+        {user?.name ? `Hi ${user.name}` : 'Lucky Vault'}
+      </h1>
 
-      {/* Sealed usage by stream room — moved to the TOP (boss 2026-06-23).
-          Daily / weekly, per room → per streamer → full product list. */}
-      <DailyUsageCard />
-
-      {/* Sealed BUYS — the purchasing mirror of the usage card above
-          (boss 2026-06-24). One 进 / one 出, shown together. */}
-      <DailyBuyCard />
-
-      {/* 🇯🇵 JP Buyback Board — embeds the nightly kaitori price image so the
-          US + JP teams see today's JP market at a glance. Hides itself if the
-          image can't load. */}
-      <KaitoriBoardCard />
-
-      {/* Quick Stats — wired to real data; each card hides itself when
-          it has nothing to show. */}
-      <QuickStats />
-
-      {/* Action Grid */}
-      <div className="mt-8 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-        {actions.map((action) => (
-          <Link
-            key={action.path}
-            to={action.path}
-            className="action-card group"
-          >
-            <div className={`w-14 h-14 rounded-xl bg-gradient-to-br ${action.color} flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform`}>
-              <action.icon className="text-white" size={28} />
-            </div>
-            <span className="label text-gray-300 group-hover:text-white transition-colors">
-              {action.label}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {jobs.filter(canOpen).map((a) => (
+          <Link key={a.path} to={a.path}
+            className="rounded-xl border border-vault-border bg-vault-surface p-4 min-h-[104px] flex flex-col justify-between hover:border-vault-gold focus-visible:border-vault-gold transition-colors">
+            <a.icon className="text-vault-gold" size={24} />
+            <span>
+              <span className="block text-white font-semibold">{a.label}</span>
+              <span className="block text-xs text-gray-400">{a.hint}</span>
             </span>
           </Link>
         ))}
       </div>
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {more.filter(canOpen).map((a) => (
+          <Link key={a.path} to={a.path}
+            className="inline-flex items-center gap-2 rounded-lg border border-vault-border px-3 min-h-[44px] text-sm text-gray-300 hover:text-white hover:border-vault-gold transition-colors">
+            <a.icon size={16} /> {a.label}
+          </Link>
+        ))}
+      </div>
+
+      <DailyUsageCard />
+
+      {/* Sealed BUYS — the purchasing mirror of the usage card above (boss 2026-06-24). */}
+      <DailyBuyCard />
+
+      {/* JP Buyback Board — the nightly kaitori price image; hides itself if it cannot load. */}
+      <KaitoriBoardCard />
+
+      <QuickStats />
     </div>
   )
 }
