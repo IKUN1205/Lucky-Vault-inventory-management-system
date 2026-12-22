@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { FEATURE_FLAGS } from '../lib/featureFlags'
@@ -44,6 +44,8 @@ const jobs = [
 export default function Dashboard() {
   const { user, hasAccess } = useAuth()
   const mine = jobs.filter(j => !j.off && hasAccess(j.path))
+  // No button for the only page this person has: open that page instead of an empty home.
+  if (!mine.length && !hasAccess('/')) return <Navigate to={user.allowed_pages[0]} replace />
   return (
     <div className="fade-in">
       <h1 className="font-display text-3xl font-bold text-white mb-5">

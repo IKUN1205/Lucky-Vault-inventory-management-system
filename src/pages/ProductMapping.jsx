@@ -38,6 +38,8 @@ export default function ProductMapping() {
           .order('id'))
       ])
       
+      if (aliasesRes.error) throw aliasesRes.error
+      if (productsRes.error) throw productsRes.error
       setAliases(aliasesRes.data || [])
       setProducts(productsRes.data || [])
     } catch (error) {

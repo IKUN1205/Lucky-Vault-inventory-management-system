@@ -193,6 +193,7 @@ export default function ViewInventory() {
   const loadInventory = async () => {
     const mine = ++stockRequest.current
     setStockState('loading')
+    setInventory([])
     try {
       const invData = await fetchInventory(selectedLocation || null)
       if (mine !== stockRequest.current) return
@@ -601,7 +602,9 @@ export default function ViewInventory() {
         )
       })}
 
-      {locationNames.length === 0 && (
+      {locationNames.length === 0 && stockState === 'loading' && <div className="flex justify-center py-12"><div className="spinner"></div></div>}
+
+      {locationNames.length === 0 && stockState === 'ok' && (
         <div className="card text-center py-12">
           <Package className="mx-auto text-gray-600 mb-4" size={48} />
           <p className="text-gray-400">{searching ? `Nothing matches "${searchTerm.trim()}"` : 'No inventory found'}</p>

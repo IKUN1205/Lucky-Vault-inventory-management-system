@@ -234,7 +234,7 @@ export default function Login() {
             disabled={pin.length !== 4 || loading}
             className={`w-full mt-6 py-3 rounded-lg font-semibold transition-all ${
               pin.length === 4 && !loading
-                ? 'bg-vault-gold text-vault-dark hover:bg-amber-400'
+                ? 'bg-vault-gold text-vault-dark hover:brightness-110'
                 : 'bg-vault-border text-gray-500 cursor-not-allowed'
             }`}
           >

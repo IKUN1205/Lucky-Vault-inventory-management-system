@@ -75,12 +75,14 @@ export default function BreakBox() {
   const findPackProduct = () => {
     if (!selectedProduct) return null
     const launchName = extractLaunchName(selectedProduct.name, selectedProduct.category)
-    return products.find(p => 
+    const packs = products.filter(p =>
       p.brand === selectedProduct.brand &&
       p.language === selectedProduct.language &&
       p.type === 'Pack' &&
       p.name.includes(launchName)
     )
+    // The pack with exactly this launch name wins over a longer name that only contains it.
+    return packs.find(p => extractLaunchName(p.name, p.category) === launchName) || packs[0]
   }
 
   const packProduct = findPackProduct()

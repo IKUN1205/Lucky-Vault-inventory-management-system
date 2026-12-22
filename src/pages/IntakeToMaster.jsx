@@ -91,6 +91,7 @@ export default function IntakeToMaster() {
   const [masterLocation, setMasterLocation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [processingId, setProcessingId] = useState(null)
+  const loadSeq = useRef(0)   // only the newest read may fill the page
   // When a scan matches a pending acquisition, we briefly highlight that
   // card so the warehouse staffer's eyes know where to go. Cleared after
   // ~3s by a setTimeout — short enough that consecutive scans don't pile
@@ -187,12 +188,15 @@ export default function IntakeToMaster() {
   }, [])
 
   const loadData = async () => {
+    const mine = ++loadSeq.current
     try {
       const [acqData, locData, prodData] = await Promise.all([
         fetchAcquisitions(),
         fetchLocations('Physical'),
         fetchProducts(),
       ])
+
+      if (mine !== loadSeq.current) return
 
       // Keep everything — grouping + completeness need received siblings too.
       // We still only RENDER batches that have something pending (see
@@ -300,6 +304,9 @@ export default function IntakeToMaster() {
 
       // Update acquisition status
       await updateAcquisitionStatus(acqId, newStatus, totalReceived)
+      // Show it as received now. The full re-read takes seconds, and until it lands the card would still offer the same units.
+      loadSeq.current++
+      setAllAcquisitions(prev => prev.map(a => a.id === acqId ? { ...a, status: newStatus, quantity_received: totalReceived } : a))
 
       // Update inventory
       const costPerUnit = acquisition.cost_usd / acquisition.quantity_purchased

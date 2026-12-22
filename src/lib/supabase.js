@@ -29,7 +29,10 @@ export const convertToUSD = (amount, currency) => {
 }
 
 // Data fetching helpers
-export const fetchProducts = async (filters = {}) => fetchAllPages(() => {
+// A product added while the pages are being read shifts a row onto the next page: keep each id once.
+const onceEach = (rows) => [...new Map(rows.map(r => [r.id, r])).values()]
+
+export const fetchProducts = async (filters = {}) => onceEach(await fetchAllPages(() => {
   let query = supabase.from('products').select('*').eq('active', true)
 
   if (filters.brand) query = query.eq('brand', filters.brand)
@@ -38,7 +41,7 @@ export const fetchProducts = async (filters = {}) => fetchAllPages(() => {
   if (filters.breakable !== undefined) query = query.eq('breakable', filters.breakable)
 
   return query.order('brand').order('type').order('name').order('id')
-})
+}))
 
 export const fetchLocations = async (type = null) => {
   let query = supabase.from('locations').select('*').eq('active', true)
@@ -170,7 +173,20 @@ export const fetchInventory = async (locationId = null) => {
   return data || []
 }
 
-export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo = null) => fetchAllPages(() => {
+// Cancelled purchases (deleted) stay out: they keep their old status, so Intake would offer to receive them.
+// Pages follow the id, not a row number, so someone booking a purchase meanwhile cannot repeat or hide a row.
+export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo = null) => {
+  const rows = []
+  for (;;) {
+    const { data, error } = await acquisitionPage(status, dateFrom, dateTo, rows[rows.length - 1]?.id)
+    if (error) throw error
+    rows.push(...data)
+    if (data.length < PAGE) break
+  }
+  return rows.sort((a, b) => (b.date_purchased || '').localeCompare(a.date_purchased || ''))
+}
+
+const acquisitionPage = (status, dateFrom, dateTo, afterId) => {
   let query = supabase
     .from('acquisitions')
     .select(`
@@ -184,9 +200,10 @@ export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo =
   if (status) query = query.eq('status', status)
   if (dateFrom) query = query.gte('date_purchased', dateFrom)
   if (dateTo) query = query.lte('date_purchased', dateTo)
+  if (afterId) query = query.gt('id', afterId)
 
-  return query.order('date_purchased', { ascending: false }).order('id')
-})
+  return query.or('deleted.is.null,deleted.eq.false').order('id').limit(PAGE)
+}
 
 export const fetchHighValueItems = async (status = null) => {
   let query = supabase
