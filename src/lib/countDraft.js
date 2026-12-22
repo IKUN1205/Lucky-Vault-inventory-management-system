@@ -55,48 +55,44 @@ export const emptyDraft = (counterId, rows = [], countId = newCountId()) => ({
 
 const draftKey = (locationId, counterId) => `${DRAFT}${locationId}:${counterId}`
 
-// Every save gets a new `rev`, which is returned. A tab that finds another rev than the last one it wrote or read knows
-// that another tab has gone on with this count.
+// draft.tab = the open sheet it belongs to: the one opened last. Every other tab with this count sees that it is no longer
+// theirs, before it stores or submits anything (draftTab).
 //
 // False = these numbers are not stored. Then the older ones must not stay either: they would come back as if they were
 // the last word. (Taking them away also makes room, so it is tried once more.)
 export const saveDraft = (locationId, draft) => {
   const key = draftKey(locationId, draft.counter_id)
-  const value = { ...draft, rev: newCountId(), saved_at: Date.now() }
-  if (write(key, value)) return value.rev
+  const value = { ...draft, saved_at: Date.now() }
+  if (write(key, value)) return true
   remove(key)
-  return write(key, value) && value.rev
+  return write(key, value)
 }
+export const draftTab = (locationId, counterId) => read(draftKey(locationId, counterId))?.tab ?? null
 
 // Only the same person, only within twelve hours: yesterday's numbers must never look like tonight's.
 const usable = (locationId, counterId, now) => {
   const raw = read(draftKey(locationId, counterId))
   return raw && raw.counter_id === counterId && now - raw.saved_at < DRAFT_MAX_AGE_MS ? raw : null
 }
-// Is there anything in it that somebody would miss?
-export const worthKeeping = (d) => d.extras.length > 0 || d.notes.trim() !== '' || d.skipped.length > 0 ||
-  d.recheck.length > 0 || d.asked || Object.values(d.counts).some(isFilled)
-// { count_id, rev, blank } of what is stored, also when nothing has been counted yet; or null.
-export const storedDraft = (locationId, counterId, now = Date.now()) => {
-  const raw = usable(locationId, counterId, now)
-  return raw && { count_id: raw.count_id, rev: raw.rev ?? null, blank: !worthKeeping({ ...emptyDraft(counterId), ...raw }) }
-}
-// The rev on disk, however old; null = there is no draft.
-export const storedRev = (locationId, counterId) => read(draftKey(locationId, counterId))?.rev ?? null
+// The id the stored draft will be saved under, also when nothing has been counted yet; or null.
+export const storedCountId = (locationId, counterId, now = Date.now()) => usable(locationId, counterId, now)?.count_id ?? null
 // countId: only if the draft is still the one that was saved under this id.
 export const clearDraft = (locationId, counterId, countId = null) => {
   const key = draftKey(locationId, counterId)
   if (!countId || read(key)?.count_id === countId) remove(key)
 }
 
-// The old id now belongs to a removed count. Returns the new one. A new rev as well: other tabs still have the old id.
+// The old id now belongs to a removed count. Returns the new one.
 export const renewDraftId = (locationId, counterId) => {
   const id = newCountId()
   const key = draftKey(locationId, counterId)
   const raw = read(key)
-  if (raw) write(key, { ...raw, count_id: id, rev: newCountId() })
+  if (raw) write(key, { ...raw, count_id: id })
   return id
 }
+
+const hasContent = (d) => d.extras.length > 0 || d.notes.trim() !== '' || d.skipped.length > 0 ||
+  Object.values(d.counts).some(isFilled)
 
 // `rows` is the stock as it is now. A number typed against stock that has changed since (goods were moved, or somebody else
 // filed a count) would be deducted wrongly, so those rows come back empty, marked "please count these again".
@@ -111,7 +107,7 @@ export const loadDraft = (locationId, counterId, rows, now = Date.now()) => {
   const keep = (list) => (Array.isArray(list) ? list.filter(id => onSheet.has(id)) : [])
   const d = { ...emptyDraft(counterId), ...raw }
   delete d.saved_at
-  delete d.rev
+  delete d.tab
   d.basis = basis
   d.counts = Object.fromEntries(typed.filter(([id]) => onSheet.has(id) && !moved.includes(id)))
   d.extras = Array.isArray(raw.extras) ? [...raw.extras] : []
@@ -125,7 +121,7 @@ export const loadDraft = (locationId, counterId, rows, now = Date.now()) => {
   d.skipped = keep(raw.skipped)
   d.recheck = [...new Set([...keep(raw.recheck), ...moved])]
   if (!onSheet.has(d.at)) d.at = null
-  return worthKeeping(d) ? d : null
+  return hasContent(d) || d.recheck.length || d.asked ? d : null
 }
 
 /* ---------- pending ---------- */

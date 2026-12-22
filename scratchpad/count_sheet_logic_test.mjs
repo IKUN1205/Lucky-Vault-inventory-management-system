@@ -4,7 +4,7 @@ import { runCount, runUndo, undoJob, newRow, needsCheck, sameMoment, CountNotSav
 import {
   rowsToRecheck, composeNotes, offListLine, catalogName, isFilled, countValue, matches, searchText,
   leftLine, withLeftLines, LEFT_RESERVE, scanGuard, stillStands,
-  loadDraft, saveDraft, storedDraft, storedRev, clearDraft, renewDraftId, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
+  loadDraft, saveDraft, storedCountId, draftTab, clearDraft, renewDraftId, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
 } from '../src/lib/countDraft.js'
 import { countUnitWord } from '../src/lib/caseUnit.js'
 
@@ -463,16 +463,12 @@ console.log('draft')
     [saveDraft('L', { ...emptyDraft('u1', list), counts: { more: '8' } }), loadDraft('L', 'u1', list)], [false, null])
   eq('a failed save says so and keeps the last good record', [savePending({ id: 'y', location_id: 'L' }), loadPending('L').id], [false, 'x'])
   localStorage.setItem = (k, v) => mem.set(k, v)
-  {
-    const before = saveDraft('N', { ...emptyDraft('u1', list), counts: { more: '7' } }); const id = renewDraftId('N', 'u1'); const now = storedDraft('N', 'u1')
-    eq('a new id is news to the other tabs', [now.count_id === id, now.rev !== before, now.rev === storedRev('N', 'u1')], [true, true, true])
-  }
-  // Two tabs of one browser, same person: the id is shared from the start, and every save can be told from the last one.
-  const r1 = saveDraft('M', emptyDraft('u1', list)); const seen = storedDraft('M', 'u1')
-  eq('an empty sheet already has its id on record', [loadDraft('M', 'u1', list), seen.rev === r1, /-/.test(seen.count_id)], [null, true, true])
-  const r2 = saveDraft('M', { ...emptyDraft('u1', list, seen.count_id), counts: { more: '7' } })
-  eq('another save is another rev under the same id', [r2 !== r1, storedDraft('M', 'u1').rev === r2, loadDraft('M', 'u1', list).count_id === seen.count_id], [true, true, true])
-  eq('the rev on disk: also of an old draft, null when there is none', [storedRev('M', 'u1') === r2, storedDraft('M', 'u1', Date.now() + DRAFT_MAX_AGE_MS + 1000), (clearDraft('M', 'u1'), storedRev('M', 'u1'))], [true, null, null])
+  // The last opened sheet has the draft; the id is shared from the start and stays the same person's for twelve hours.
+  const e = emptyDraft('u1', list); saveDraft('M', { ...e, tab: 't1' })
+  eq('an empty sheet already has its id and its tab on record', [loadDraft('M', 'u1', list), storedCountId('M', 'u1') === e.count_id, draftTab('M', 'u1')], [null, true, 't1'])
+  const id = renewDraftId('M', 'u1'); eq('a new id leaves it with the same tab', [storedCountId('M', 'u1') === id, id !== e.count_id, draftTab('M', 'u1')], [true, true, 't1'])
+  eq('yesterday: no id to go on with', storedCountId('M', 'u1', Date.now() + DRAFT_MAX_AGE_MS + 1000), null)
+  eq('gone: nobody has it', [(clearDraft('M', 'u1'), draftTab('M', 'u1')), storedCountId('M', 'u1')], [null, null])
   ok('id looks like a uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(newCountId()))
 }
 
