@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { fetchInventory, fetchLocations, fetchAllPages, supabase } from '../lib/supabase'
 import { ToastContainer, useToast } from '../components/Toast'
 import Instructions from '../components/Instructions'
@@ -29,6 +29,8 @@ export default function ViewInventory() {
   const { toasts, addToast, removeToast } = useToast()
   
   const [inventory, setInventory] = useState([])
+  const [stockState, setStockState] = useState('loading')   // loading | ok | error: a failed read must never look like zero stock
+  const stockRequest = useRef(0)
   const [pricesByProduct, setPricesByProduct] = useState({})
   // Product thumbnails now come from the shared <ProductThumb> component
   // (backed by the module-cached useProductImages hook) — the fetch/guard/
@@ -189,14 +191,21 @@ export default function ViewInventory() {
   }
 
   const loadInventory = async () => {
+    const mine = ++stockRequest.current
+    setStockState('loading')
     try {
       const invData = await fetchInventory(selectedLocation || null)
+      if (mine !== stockRequest.current) return
       // Filter to only sealed products (no singles/slabs)
       const sealedOnly = invData.filter(inv => 
         inv.product?.type === 'Sealed' || inv.product?.type === 'Pack'
       )
       setInventory(sealedOnly)
+      setStockState('ok')
     } catch (error) {
+      if (mine !== stockRequest.current) return
+      setInventory([])
+      setStockState('error')
       console.error('Error loading inventory:', error)
     }
   }
@@ -431,23 +440,30 @@ export default function ViewInventory() {
         )}
       </div>
 
+      {stockState === 'error' && (
+        <div role="alert" className="card mb-6 flex flex-wrap items-center justify-between gap-3 border-red-500/50">
+          <p className="text-red-300">Sealed stock did not load. This does not mean the rooms are empty.</p>
+          <button type="button" className="btn btn-primary" onClick={loadInventory}>Try again</button>
+        </div>
+      )}
+
       {/* Summary */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <div className="card text-center">
           <p className="text-gray-400 text-sm">Total Items</p>
-          <p className="text-2xl font-bold text-white">{totalItems.toLocaleString()}</p>
+          <p className="text-2xl font-bold text-white">{stockState === 'ok' ? totalItems.toLocaleString() : '—'}</p>
         </div>
         <div className="card text-center">
           <p className="text-gray-400 text-sm">Total Value</p>
-          <p className="text-2xl font-bold text-vault-gold">${totalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+          <p className="text-2xl font-bold text-vault-gold">{stockState === 'ok' ? `$${totalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}</p>
         </div>
         <div className="card text-center">
           <p className="text-gray-400 text-sm">Locations</p>
-          <p className="text-2xl font-bold text-white">{locationNames.length}</p>
+          <p className="text-2xl font-bold text-white">{stockState === 'ok' || searching ? locationNames.length : '—'}</p>
         </div>
         <div className="card text-center">
           <p className="text-gray-400 text-sm">SKUs</p>
-          <p className="text-2xl font-bold text-white">{filteredInventory.length}</p>
+          <p className="text-2xl font-bold text-white">{stockState === 'ok' ? filteredInventory.length : '—'}</p>
         </div>
       </div>
 

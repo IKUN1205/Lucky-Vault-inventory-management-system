@@ -39,7 +39,11 @@
             location.replace(location.pathname + '?_r=' + Date.now());
           };
         }
-        window.addEventListener('vite:preloadError', function (ev) { ev.preventDefault(); recover('updated build'); });
+        window.addEventListener('vite:preloadError', function (ev) {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) return; // app is running: lazyPage.js handles it, and needs the error
+          ev.preventDefault(); recover('updated build');
+        });
         window.addEventListener('error', function (ev) {
           var t = ev && ev.target;
           if (t && t.tagName === 'SCRIPT' && t.src && t.src.indexOf('/assets/') !== -1) recover('stale script');

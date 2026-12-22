@@ -35,6 +35,10 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
   const [active, setActive] = useState(0)
   const [stock, setStock] = useState(null)     // { product, rows | null, error }
   const refetched = useRef('')
+  const cameFrom = useRef(null)                // where typing was before Ctrl+K, so a scanner gets it back
+
+  const dropStock = () => { request.current++; setStock(null) }
+  const close = () => { setOpen(false); dropStock() }
 
   const load = (fresh) => {
     setFailed(false)
@@ -45,15 +49,18 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
+        if (!box.current?.contains(document.activeElement)) cameFrom.current = document.activeElement
         onExpand()
         setTimeout(() => { input.current?.focus(); input.current?.select() }, 0)
       }
     }
-    const onDown = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    const onDown = (e) => { if (!box.current?.contains(e.target)) { cameFrom.current = null; close() } }
     window.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onDown)
     return () => { window.removeEventListener('keydown', onKey); document.removeEventListener('mousedown', onDown) }
   }, [])
+
+  useEffect(() => { if (!showStock) dropStock() }, [showStock])
 
   const terms = q.toLowerCase().trim().split(/\s+/).filter(Boolean)
   const key = terms.join(' ')
@@ -69,16 +76,17 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
     return () => clearTimeout(t)
   }, [key, products, productHits.length, showStock])
 
-  const change = (v) => { setQ(v); setActive(0); setStock(null); setOpen(true); request.current++ }
+  const change = (v) => { setQ(v); setActive(0); dropStock(); setOpen(true) }
   const focus = () => { setOpen(true); if (showStock) load(false) }
 
   const pick = async (r) => {
     if (!r) return
     if (r.page) {
-      setOpen(false); setQ(''); setStock(null)
+      close(); setQ(''); cameFrom.current = null
       onNavigate(); navigate(r.page.path)
       return
     }
+    if (!showStock) return
     const mine = ++request.current
     setStock({ product: r.product, rows: null })
     try {
@@ -95,7 +103,15 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
   }
 
   const onKeyDown = (e) => {
-    if (e.key === 'Escape') { if (stock) setStock(null); else setOpen(false); return }
+    if (e.key === 'Escape') {
+      if (stock) { dropStock(); return }
+      close()
+      const back = cameFrom.current
+      cameFrom.current = null
+      if (back?.isConnected && back !== document.body) back.focus()
+      else input.current?.blur()
+      return
+    }
     if (stock) return
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, results.length - 1)) }
     if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
@@ -118,7 +134,7 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
       <kbd className="hidden lg:block absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-gray-500 pointer-events-none">Ctrl K</kbd>
       {open && key && (
         <div className="absolute left-0 top-full mt-1 z-50 w-[calc(100vw-3rem)] max-w-sm lg:w-96 lg:max-w-none max-h-[70vh] overflow-y-auto rounded-lg border border-vault-border bg-vault-surface shadow-2xl py-1">
-          {stock ? (
+          {stock && showStock ? (
             <div className="p-3">
               <p className="text-sm font-medium text-white">{stock.product.name}</p>
               <p className="text-xs text-gray-400 mb-2">{[stock.product.language, stock.product.category].filter(Boolean).join(' · ')}</p>
@@ -129,7 +145,7 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
                   <div key={room} className="flex justify-between gap-4 py-1.5 text-sm border-t border-vault-border/50">
                     <span className="text-gray-300">{room}</span><span className="font-semibold text-white tabular-nums">{n}</span>
                   </div>))}
-              <button type="button" className="mt-2 text-xs text-gray-400 hover:text-white" onClick={() => { request.current++; setStock(null) }}>Back to results</button>
+              <button type="button" className="mt-2 text-xs text-gray-400 hover:text-white" onClick={dropStock}>Back to results</button>
             </div>
           ) : (
             <>
