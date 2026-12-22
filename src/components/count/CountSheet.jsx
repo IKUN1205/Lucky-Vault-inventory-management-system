@@ -47,7 +47,7 @@ export default function CountSheet({
     if (!live.current.submitting) setD(p => ({ ...p, ...(typeof patch === 'function' ? patch(p) : patch) }))
   }, [])
   const [kept, setKept] = useState(true)       // false: this browser could not store the numbers
-  useEffect(() => { if (d !== initial) setKept(onDraft(d) !== false) }, [d])
+  useEffect(() => { if (d !== initial) onDraft(d).then(setKept, () => setKept(false)) }, [d])
 
   const { counts, extras, notes, recheck, skipped } = d
   const byId = useMemo(() => new Map(rows.map((r, i) => [r.product_id, { inv: r, no: i + 1, text: searchText(r.product) }])), [rows])
@@ -123,15 +123,16 @@ export default function CountSheet({
       const run = digit && (v.length > shown.length || v.length === 1) ? scan.digit(digit, shown) : (scan.reset(), '')
       if (v.length > MAX_DIGITS || run.length > MAX_DIGITS) {
         // Nobody has 100,000 packs: a scanner went off while a count box was focused. Put back the number from before the
-        // scan and search. Pasted, or typed slowly: nobody knows which part was the count, so the box is empty again.
-        const scanned = run.length > 2
-        update(p => ({ counts: { ...p.counts, [id]: scanned ? scan.was() : '' } }))
+        // scan and search. Pasted: nobody knows which part was the count, so the box is empty again.
+        update(p => ({ counts: { ...p.counts, [id]: run ? scan.was() : '' } }))
+        // One or two digits on top of a long number are not a barcode yet. They are not taken; the next ones will tell.
+        if (run && run.length <= 2) return
         if (!live.current.desk) {
           scan.trip()
           live.current.say(NOT_A_COUNT, 'error')
           return
         }
-        setQuery(scanned ? run : v)
+        setQuery(run || v)
         searchBox.current?.focus()
         return
       }

@@ -56,7 +56,7 @@ class Session:
         # products.image_url does not exist: useProductImages has always asked for it and lived with the 400.
         s.p.on('console', lambda m: s.errors.append(m.text) if m.type == 'error' and 'status of 400' not in m.text else None)
         s.p.on('dialog', lambda d: (s.dialogs.append(d.message), d.accept() if s.accept else d.dismiss()))
-    def start(s, room, counter=1, goto=True):
+    def start(s, room, counter=1, goto=True, press=True):
         p = s.p
         if goto: p.goto(BASE + '/stream-counts')
         p.wait_for_selector('select[name=location_id] option:nth-child(2)', state='attached')
@@ -66,6 +66,7 @@ class Session:
                 vals = p.eval_on_selector_all(f'select[name={name}] option', 'o=>o.map(x=>x.value)')
                 vals = [v for v in vals if v and not v.startswith('__') and v != 'other']
                 p.select_option(f'select[name={name}]', vals[i if i < len(vals) else 0])
+        if not press: return
         p.get_by_role('button', name='Start Count').click()
         p.wait_for_selector('[data-sheet]')
     def shot(s, name):
@@ -367,24 +368,41 @@ with sync_playwright() as pw:
         one.reload(); s.p = one; s.start(PACK, goto=False); full(one); check('nothing was erased', vals(one) == ['8', '4'], vals(one))
         s.close(); ctl('reset', {}); s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; s.page(); two = s.p; s.start(PACK)
         s.p = one; SHEET = set(fill_desk(s, lambda i: b.get(i, 0))); go(s).click(); done(s)                       # everything as in the book: no stock changes
-        s.p = two; fill_desk(s, lambda i: b.get(i, 0)); go(s).click(); two.get_by_text('already submitted').wait_for()
-        check('the same numbers from the second tab: still one count', len(counts()) == 1 and book(PACK) == b, len(counts()))
-        s.close(); ctl('reset', {}); s = Session(pw, 1440, 900); s.start(PACK); one = s.p; s.page(); two = s.p; s.start(PACK)
-        s.p = one; fill_desk(s, less(b)); go(s).click(); done(s); mid = book(PACK)
-        s.p = two; ids = fill_desk(s, less(mid)); go(s).click(); two.get_by_text('submitted from another tab').wait_for()
-        check('other numbers from the second tab: not taken for the same count, all still there', len(counts()) == 1 and all(two.eval_on_selector_all('input[data-count]', 'e=>e.map(x=>x.value)')))
-        go(s).click(); two.get_by_text('moved or counted by somebody else').wait_for(); empty = [k for k in order(s) if not two.locator(f'[data-count="{k}"]').input_value()]
-        for k in empty: two.locator(f'[data-count="{k}"]').fill(str(less(mid)(k)))
-        go(s).click(); done(s); check('submitted again: its own count, measured against the stock as it is', len(counts()) == 2 and not applied(PACK, mid, less(mid)), applied(PACK, mid, less(mid))); s.close()
+        s.p = two; two.locator(f'[data-count="{order(s)[0]}"]').focus(); two.keyboard.type('5'); two.get_by_text('already submitted from another tab').wait_for()
+        check('the second tab stops at its first digit: that count is filed', two.locator('[data-sheet]').count() == 0 and len(counts()) == 1 and book(PACK) == b, len(counts()))
+        s.start(PACK, goto=False); check('Start Count there begins a new, empty one', not any(vals(two))); mid = book(PACK)
+        fill_desk(s, less(b)); go(s).click(); done(s); check('which is its own count', len(counts()) == 2 and not applied(PACK, mid, less(b)), applied(PACK, mid, less(b)))
+        s.close(); ctl('reset', {}); s = Session(pw, 1440, 900); s.start(PACK); one = s.p; ids = order(s); s.page(); two = s.p; s.start(PACK); s.p = one
+        one.locator(f'[data-count="{ids[0]}"]').focus(); one.keyboard.type('7'); one.wait_for_timeout(150); s.p = two; two.locator(f'[data-count="{ids[1]}"]').focus(); two.keyboard.type('3'); two.get_by_text('changed in another tab').wait_for()
+        two.get_by_role('button', name='Start over').first.click(); two.wait_for_timeout(200); s.p = one; one.locator(f'[data-count="{ids[2]}"]').focus(); one.get_by_text('changed in another tab').wait_for()
+        check('started over in one tab: the old numbers do not come back from the other one', not any(vals(one)), vals(one)); one.reload(); s.start(PACK, goto=False); check('nor after a refresh', not any(vals(one)), vals(one)); s.close()
+        # Both opened in the same moment: whoever comes second works on the count of the first.
+        for n in range(5):
+            ctl('reset', {}); s = Session(pw, 1440, 900); tabs = []
+            for _ in range(2):
+                s.page(); s.start(PACK, press=False); tabs.append(s.p)
+            for t in tabs: t.evaluate("setTimeout(() => [...document.querySelectorAll('button')].find(b => b.textContent.includes('Start Count')).click(), 300 - Date.now() % 300)")
+            for t in tabs: t.locator('[data-sheet]').wait_for()
+            tabs[0].wait_for_timeout(200); s.p = tabs[0]; k = order(s)[0]; tabs[0].locator(f'[data-count="{k}"]').focus(); tabs[0].keyboard.type('4'); tabs[0].wait_for_timeout(150)
+            tabs[1].locator(f'[data-count="{k}"]').focus(); tabs[1].keyboard.type('6'); seen = tabs[1].get_by_text('changed in another tab').is_visible() or tabs[1].wait_for_timeout(300) or tabs[1].get_by_text('changed in another tab').is_visible()
+            drafts = tabs[0].evaluate("Object.keys(localStorage).filter(k=>k.startsWith('lv_count_draft')).length"); s.close()
+            if not (seen and drafts == 1): break
+        check('two sheets opened at the same instant share one draft (5 times)', seen and drafts == 1, (n, seen, drafts))
 
     if section('a browser without Web Locks'):
-        s = Session(pw, 1440, 900, locks=False); b = book(PACK); s.start(PACK); one = s.p; SHEET = set(fill_desk(s, less(b))); s.page(); two = s.p; two.goto(BASE + '/stream-counts'); two.get_by_text('Start New Count').wait_for()
+        s = Session(pw, 1440, 900, locks=False); p = s.p
+        try: s.p.set_default_timeout(2500); s.start(PACK); opened = True
+        except Exception: opened = False
+        check('it says so before anything is counted, and no sheet opens', not opened and p.get_by_text('too old for counting').is_visible() and p.locator('[data-sheet]').count() == 0 and not counts()); s.close()
+
+    if section('Finish now in a second tab while the first is still saving'):
+        s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; SHEET = set(fill_desk(s, less(b))); s.page(); two = s.p; two.goto(BASE + '/stream-counts'); two.get_by_text('Start New Count').wait_for()
         plan(700); s.p = one; go(s).click(); one.wait_for_timeout(300); two.reload(); two.locator('[data-unfinished]').wait_for(); two.get_by_role('button', name='Finish now').click()
         two.get_by_text('being saved in another tab').wait_for(); check('Finish now in a second tab does not take over a running job', True)
         done(s); plan(); check('one count, once', len(counts()) == 1 and len(posts('stream_count_items')) == 1 and not applied(PACK, b, less(b)))
         plan(700); one.get_by_role('button', name='Undo').click(); one.wait_for_timeout(300); two.reload(); two.locator('[data-unfinished]').wait_for(); two.get_by_role('button', name='Finish now').click()
         two.get_by_text('being saved in another tab').wait_for(); one.get_by_text('Undone').wait_for(); plan(); check('the same for Undo: given back once', book(PACK) == b, {k: (b[k], book(PACK)[k]) for k in b if b[k] != book(PACK)[k]})
-        check('nothing left behind', one.evaluate("Object.keys(localStorage).filter(k=>/lease|pending/.test(k)).length") == 0); s.close()
+        check('nothing left behind', one.evaluate("Object.keys(localStorage).filter(k=>/draft|pending/.test(k)).length") == 0); s.close()
 
     if section('notes are full and the undo has something to say too'):
         inv = {r['product_id']: r['id'] for r in START['inventory'] if r['location_id'] == room_id(PACK)}
@@ -458,6 +476,16 @@ with sync_playwright() as pw:
         p.wait_for_timeout(300); burst('123'); p.locator('[data-next]').click()
         burst('4567'); p.wait_for_timeout(60)
         check('fast typing on two cards is not taken for one', p.locator('[data-value]').inner_text() == '4567' and p.locator('[data-progress]').inner_text().startswith('2 /')); s.close()
+
+    if section('a scan after a long number'):
+        code = '820650853418'
+        for typed in ('1234', '12345'):
+            s = Session(pw, 1440, 900); p = s.p; s.start(PACK); ids = order(s); box = p.locator(f'[data-count="{ids[1]}"]'); box.focus(); p.keyboard.type(typed); p.wait_for_timeout(250)
+            p.keyboard.type(code, delay=8); p.wait_for_timeout(120)
+            check(f'{typed}, then a scan: the number stays and only the barcode is searched', p.get_by_placeholder('Search or scan').input_value() == code, p.get_by_placeholder('Search or scan').input_value())
+            p.keyboard.press('Escape'); p.get_by_placeholder('Search or scan').fill(''); p.wait_for_timeout(100); check('  still there', p.locator(f'[data-count="{ids[1]}"]').input_value() == typed, p.locator(f'[data-count="{ids[1]}"]').input_value()); s.close()
+        s = Session(pw, 1440, 900); p = s.p; s.start(PACK); ids = order(s); box = p.locator(f'[data-count="{ids[1]}"]'); box.focus(); p.keyboard.type('12345'); p.wait_for_timeout(250); p.keyboard.type('6'); p.wait_for_timeout(250)
+        check('a sixth digit typed by hand is not taken', box.input_value() == '12345' and p.evaluate('document.activeElement.dataset.count') == ids[1], box.input_value()); s.close()
 
     if section('a scan after a corrected number'):
         code = '820650853418'; s = Session(pw, 1440, 900); p = s.p; s.start(PACK); ids = order(s); box = p.locator(f'[data-count="{ids[1]}"]'); box.focus(); p.keyboard.type('8'); p.keyboard.press('Enter'); box.focus()

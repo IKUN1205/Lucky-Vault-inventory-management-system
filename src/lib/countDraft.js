@@ -2,10 +2,8 @@
 //
 //   draft    numbers typed so far, one per room and counter, so a refresh or a dropped phone loses nothing
 //   pending  a count that is being written, so a refresh can finish it instead of writing it again (countSubmit.js)
-//   lease    "this tab is writing this room", for browsers without Web Locks
 
 const DRAFT = 'lv_count_draft_v1:'
-const LEASE = 'lv_count_lease_v1:'
 const PENDING = 'lv_count_pending_v1:'
 export const DRAFT_MAX_AGE_MS = 12 * 3600 * 1000
 
@@ -75,11 +73,16 @@ const usable = (locationId, counterId, now) => {
   const raw = read(draftKey(locationId, counterId))
   return raw && raw.counter_id === counterId && now - raw.saved_at < DRAFT_MAX_AGE_MS ? raw : null
 }
-// { count_id, rev } of what is stored, also when nothing has been counted yet; or null.
+// Is there anything in it that somebody would miss?
+export const worthKeeping = (d) => d.extras.length > 0 || d.notes.trim() !== '' || d.skipped.length > 0 ||
+  d.recheck.length > 0 || d.asked || Object.values(d.counts).some(isFilled)
+// { count_id, rev, blank } of what is stored, also when nothing has been counted yet; or null.
 export const storedDraft = (locationId, counterId, now = Date.now()) => {
   const raw = usable(locationId, counterId, now)
-  return raw && { count_id: raw.count_id, rev: raw.rev ?? null }
+  return raw && { count_id: raw.count_id, rev: raw.rev ?? null, blank: !worthKeeping({ ...emptyDraft(counterId), ...raw }) }
 }
+// The rev on disk, however old; null = there is no draft.
+export const storedRev = (locationId, counterId) => read(draftKey(locationId, counterId))?.rev ?? null
 // countId: only if the draft is still the one that was saved under this id.
 export const clearDraft = (locationId, counterId, countId = null) => {
   const key = draftKey(locationId, counterId)
@@ -94,9 +97,6 @@ export const renewDraftId = (locationId, counterId) => {
   if (raw) write(key, { ...raw, count_id: id })
   return id
 }
-
-const hasContent = (d) => d.extras.length > 0 || d.notes.trim() !== '' || d.skipped.length > 0 ||
-  Object.values(d.counts).some(isFilled)
 
 // `rows` is the stock as it is now. A number typed against stock that has changed since (goods were moved, or somebody else
 // filed a count) would be deducted wrongly, so those rows come back empty, marked "please count these again".
@@ -125,7 +125,7 @@ export const loadDraft = (locationId, counterId, rows, now = Date.now()) => {
   d.skipped = keep(raw.skipped)
   d.recheck = [...new Set([...keep(raw.recheck), ...moved])]
   if (!onSheet.has(d.at)) d.at = null
-  return hasContent(d) || d.recheck.length || d.asked ? d : null
+  return worthKeeping(d) ? d : null
 }
 
 /* ---------- pending ---------- */
@@ -137,25 +137,6 @@ export const listPending = () => {
   try {
     return Object.keys(localStorage).filter(k => k.startsWith(PENDING)).map(read).filter(p => p?.id && p.location_id)
   } catch { return [] }
-}
-
-/* ---------- lease ---------- */
-
-// Runs fn while no other tab holds this room, else answers 'busy'. The lease is renewed while fn runs and ends by itself
-// after `hold`, so a closed tab blocks nobody for long. Only for browsers without Web Locks (before 2022).
-export const withLease = async (locationId, fn, { hold = 90000, beat = 10000, settle = 60 } = {}) => {
-  const key = LEASE + locationId
-  const by = newCountId()
-  const take = () => write(key, { by, until: Date.now() + hold })
-  if (read(key)?.until > Date.now()) return 'busy'
-  if (!take()) return fn()                  // nothing can be stored: the job cannot be either, and says so
-  await new Promise(r => setTimeout(r, settle))
-  if (read(key)?.by !== by) return 'busy'   // both took it in the same moment: the last one has it
-  const timer = setInterval(take, beat)
-  try { return await fn() } finally {
-    clearInterval(timer)
-    if (read(key)?.by === by) remove(key)
-  }
 }
 
 /* ---------- numbers ---------- */

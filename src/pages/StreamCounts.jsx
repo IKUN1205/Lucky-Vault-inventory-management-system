@@ -30,7 +30,7 @@ import { categoryOf, categoryRank } from '../lib/countCategories'
 import { isCaseProduct, countUnitLabel, countUnitHint, countUnitWord } from '../lib/caseUnit.js'
 import useCountImages from '../lib/useCountImages'
 import {
-  newCountId, emptyDraft, loadDraft, saveDraft, storedDraft, clearDraft, withLease,
+  newCountId, emptyDraft, loadDraft, saveDraft, storedDraft, storedRev, worthKeeping, clearDraft,
   renewDraftId, savePending, loadPending, clearPending, listPending,
   blanksOf, countValue, rowsToRecheck, composeNotes, leftLine, withLeftLines, LEFT_RESERVE, stillStands
 } from '../lib/countDraft'
@@ -152,10 +152,14 @@ const loadCatalog = () => {
   return catalogPromise
 }
 
-// One submit per room at a time, also across two tabs of the same browser.
-const withRoomLock = (locationId, fn) => (navigator.locks?.request
-  ? navigator.locks.request(`lv-count:${locationId}`, { ifAvailable: true }, lock => (lock ? fn() : 'busy'))
-  : withLease(locationId, fn))
+// Two tabs of one browser are kept apart by Web Locks, which every browser has had since March 2022. In an older one a count
+// is not started at all (handleStartCount): anything home-made can run out while a phone sleeps, in the middle of a write.
+const canLock = () => Boolean(navigator.locks?.request)
+// One submit per room at a time.
+const withRoomLock = (locationId, fn) =>
+  navigator.locks.request(`lv-count:${locationId}`, { ifAvailable: true }, lock => (lock ? fn() : 'busy'))
+// Looking at the stored draft and writing it is one step: two tabs take turns.
+const withDraftLock = (locationId, counterId, fn) => navigator.locks.request(`lv-count-draft:${locationId}:${counterId}`, fn)
 
 export default function StreamCounts() {
   const { toasts, addToast, removeToast } = useToast()
@@ -206,7 +210,8 @@ export default function StreamCounts() {
   // The id this count will be saved under. Made with the draft and kept through retries, so a repeated submit lands on the
   // same row instead of creating a second count.
   const countId = useRef(null)
-  const draftRev = useRef(null)     // the stored draft as this tab last read or wrote it
+  const draftRev = useRef(null)     // the stored draft as this tab last read or wrote it; null = none could be stored
+  const sheetKey = useRef(null)     // the sheet whose numbers may still be stored
   const busy = useRef(false)
   // Counts that were recorded (or may have been) but whose stock updates did not finish.
   const [unfinished, setUnfinished] = useState(listPending)
@@ -376,6 +381,10 @@ export default function StreamCounts() {
       return
     }
     if (busy.current) return
+    if (!canLock()) {
+      addToast('This browser is too old for counting. Update it, or use another phone or computer.', 'error', { duration: 15000 })
+      return
+    }
     if (loadPending(form.location_id)) {
       setUnfinished(listPending())
       addToast('The last count of this room is not finished yet. Press "Finish now" first.', 'error')
@@ -445,38 +454,46 @@ export default function StreamCounts() {
   const openSheet = async (who) => {
     const rows = await loadInventoryForLocation(who.location_id)
     if (!rows) return null
-    const saved = loadDraft(who.location_id, who.counted_by_id, rows)
-    // Stored even while it is empty, so a second tab of this browser works on the same count and not on a copy of it.
-    const there = storedDraft(who.location_id, who.counted_by_id)
-    const draft = saved || emptyDraft(who.counted_by_id, rows, there?.count_id)
-    countId.current = draft.count_id
-    draftRev.current = there ? there.rev : saveDraft(who.location_id, draft)
-    // The form decides which room and which people the count is filed under. It could be changed while the room was
-    // loading, so put back what this sheet was opened for.
-    setForm(f => ({ ...f, ...who }))
-    setSheet({ key: newCountId(), draft, restored: Boolean(saved) })
-    setStep(2)
-    return draft
+    return withDraftLock(who.location_id, who.counted_by_id, () => {
+      const saved = loadDraft(who.location_id, who.counted_by_id, rows)
+      // Stored even while it is empty, so a second tab of this browser works on the same count and not on a copy of it.
+      const there = storedDraft(who.location_id, who.counted_by_id)
+      const draft = saved || emptyDraft(who.counted_by_id, rows, there?.count_id)
+      // The form decides which room and which people the count is filed under. It could be changed while the room was
+      // loading, so put back what this sheet was opened for.
+      setForm(f => ({ ...f, ...who }))
+      showSheet(draft, there ? there.rev : saveDraft(who.location_id, draft), Boolean(saved))
+      setStep(2)
+      return draft
+    })
   }
 
-  const startOver = () => {
-    clearDraft(form.location_id, form.counted_by_id)
+  const showSheet = (draft, rev, restored) => {
+    const key = newCountId()
+    countId.current = draft.count_id
+    draftRev.current = rev || null
+    sheetKey.current = key
+    setSheet({ key, draft, restored })
+  }
+
+  const startOver = () => withDraftLock(form.location_id, form.counted_by_id, () => {
     const draft = emptyDraft(form.counted_by_id, inventory)
-    countId.current = draft.count_id
-    draftRev.current = saveDraft(form.location_id, draft)
-    setSheet({ key: newCountId(), draft, restored: false })
-  }
+    showSheet(draft, saveDraft(form.location_id, draft), false)
+  })
 
-  // Another tab of this browser has gone on with this count since this one last looked: show those numbers. An older tab
-  // must neither write over them nor submit without them.
-  const showNewer = (counterId) => {
+  // Has another tab of this browser done something with this count since this one last looked? An older tab must neither
+  // write over that nor submit without it: it shows what the other one left, or stops if the count is gone.
+  const followOther = (counterId) => {
+    if (storedRev(form.location_id, counterId) === draftRev.current) return false
     const there = storedDraft(form.location_id, counterId)
-    if (!there || there.rev === draftRev.current) return false
-    draftRev.current = there.rev
+    if (!there) {
+      sheetKey.current = null
+      setStep(1)
+      addToast('This count was already submitted from another tab. Press Start Count for a new one.', 'info', { duration: 9000 })
+      return true
+    }
     const draft = loadDraft(form.location_id, counterId, inventory)
-    if (!draft) return false
-    countId.current = draft.count_id
-    setSheet({ key: newCountId(), draft, restored: true })
+    showSheet(draft || emptyDraft(counterId, inventory, there.count_id), there.rev, Boolean(draft))
     addToast('This count was changed in another tab. These are the latest numbers.', 'info', { duration: 9000 })
     return true
   }
@@ -490,11 +507,14 @@ export default function StreamCounts() {
   }, [inventory, carriedSurplus, surplusUnknown])
   const images = useCountImages(inventory)
   const recheckIds = (counts) => rowsToRecheck(inventory, counts, carriedSurplus, surplusUnknown)
-  const keepDraft = (d) => {
-    if (showNewer(d.counter_id)) return true
-    draftRev.current = saveDraft(form.location_id, { ...d, count_id: countId.current })
-    return draftRev.current !== false
-  }
+  // key = the sheet these numbers were typed on. One that has been replaced meanwhile has nothing more to store.
+  const keepDraft = (d, key) => withDraftLock(form.location_id, d.counter_id, () => {
+    if (key !== sheetKey.current || followOther(d.counter_id)) return true
+    // Only the cursor moved on an empty sheet. Storing that would look like news to the other tabs.
+    if (!worthKeeping(d) && storedDraft(form.location_id, d.counter_id)?.blank) return true
+    draftRev.current = saveDraft(form.location_id, { ...d, count_id: countId.current }) || null
+    return draftRev.current !== null
+  })
 
   const handleSubmitCount = async (draft) => {
     const { counts, extras, notes: typedNotes } = draft
@@ -503,7 +523,7 @@ export default function StreamCounts() {
     // sheet only offers Submit when nothing is blank and refuses an all-blank sheet by name (2026-07-06: a browser that
     // dropped every keystroke zeroed a whole room); this is the same rule once more, next to the write.
     if (busy.current || !inventory.length || blanksOf(inventory, counts).length) return
-    if (showNewer(draft.counter_id)) return
+    if (followOther(draft.counter_id)) return
 
     // ---- Stale-room guard (L3) ----
     // If this room hasn't been counted in a long time, ANOTHER streamer
@@ -655,7 +675,7 @@ export default function StreamCounts() {
       if (outcome === 'moved') {
         // The stock of this room changed after this sheet was opened: goods were moved, or somebody else filed a count.
         // Read it again; the numbers stay, except on the rows that changed.
-        keepDraft(draft)
+        await keepDraft(draft, sheetKey.current)
         const next = await openSheet({ location_id: form.location_id, streamer_id: form.streamer_id, counted_by_id: form.counted_by_id })
         if (!next) setStep(1)
         else addToast(next.recheck.some(id => !next.counts[id])
@@ -726,7 +746,10 @@ export default function StreamCounts() {
     try {
       await runCount(job, {
         save: () => savePending(job),
-        recorded: () => clearDraft(room, counter, job.id),
+        recorded: () => {
+          if (countId.current === job.id) sheetKey.current = null
+          clearDraft(room, counter, job.id)
+        },
         drop: ({ newId, saved } = {}) => {
           clearPending(room)
           if (saved) clearDraft(room, counter, job.id)
@@ -1415,7 +1438,7 @@ export default function StreamCounts() {
           submitting={submitting}
           recheckIds={recheckIds}
           loadCatalog={loadCatalog}
-          onDraft={keepDraft}
+          onDraft={(d) => keepDraft(d, sheet.key)}
           onSubmit={handleSubmitCount}
           onLeave={() => setStep(1)}
           onStartOver={startOver}

@@ -7,9 +7,10 @@
 //   1. A number only counts against the stock it was typed against. If a row has changed since the sheet was opened (a
 //      move, a restock, another count, another count's late deductions), nothing is written and that row is counted again.
 //   2. The deduction itself says "set the quantity to N, stamped S, if the row is still exactly as it was then". The whole
-//      job, with S, is stored before the first write leaves. After a lost answer we read the row: stamp S -> it landed;
-//      still as it was -> write it; anything else -> leave it alone and show it for a manager. The quantity alone would
-//      not do: a restock can bring a row back to the old number.
+//      job, with S, is stored before the first write leaves. After a lost answer we read the row: N with stamp S -> it
+//      landed; still as it was -> write it; anything else -> leave it alone and show it for a manager. The quantity alone
+//      would not do: a restock can bring a row back to the old number. Nor would a stamp that is only the time: two phones
+//      counting the same row could make the same one, and an Undo would then give back what was never deducted.
 //   3. The ids of the count and of its item rows are made on the phone, so a repeated insert is refused as a duplicate.
 //      This is not only about a second press: Chrome itself sends a POST again when a kept-open connection drops.
 //   4. Only the job whose own item rows are under the count may touch the stock. The same sheet submitted from a second
@@ -57,9 +58,15 @@ export const newRow = (product_id, delta, was = { inv: null, before: null, at: n
   ({ product_id, delta, ...was, stamp: null, sent: false, state: 'todo' })
 
 const leave = (row, why, now = null) => { row.state = 'manual'; row.why = why; row.now = now }
-// Always later than the stamp it replaces, whatever this device's clock says: equal stamps would look like our own write.
-const stampAfter = (at) => new Date(Math.max(Date.now(), (Date.parse(at) || 0) + 1)).toISOString()
-const ours = (row, cur) => row.sent && Date.parse(cur.at) === Date.parse(row.stamp)
+// Our mark: later than the stamp it replaces, whatever this device's clock says, by a random part of a second down to the
+// microsecond (which is what the database keeps). A million possibilities, so no other phone makes the same one.
+const dice = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n
+const stampAfter = (at) =>
+  new Date(Math.max(Date.now(), Date.parse(at) || 0) + 1 + dice(997)).toISOString().replace('Z', `${String(dice(1000)).padStart(3, '0')}Z`)
+// The same moment to the microsecond, however it is written: the database drops trailing zeros, Date.parse the last three.
+const micros = (t) => (/\.(\d+)/.exec(t)?.[1] || '').padEnd(6, '0').slice(0, 6)
+export const sameMoment = (a, b) => Date.parse(a) === Date.parse(b) && micros(a) === micros(b)
+const ours = (row, cur) => row.sent && cur.quantity === row.before + row.delta && sameMoment(cur.at, row.stamp)
 const same = (row, cur) => cur.quantity === row.before && cur.at === row.at
 
 // settled: product_ids a later count has measured again.
@@ -118,7 +125,10 @@ async function settleRows(p, io, { passes, pause, settled }) {
     try { await applyDeltas(p.rows, io, { settled }) } catch (e) { p.error = textOf(e) }
   }
   if (left(p)) throw new CountUnfinished(`${left(p)} stock updates are not finished`)
-  if (p.rows.some(needsCheck)) await need(io.noteLeft(p))
+  if (p.rows.some(needsCheck)) {
+    await need(io.noteLeft(p))
+    io.save()                               // what did not fit in the notes has to be said, also after a refresh
+  }
 }
 
 // changed(stock) gets a fresh reading of the room (Map product_id -> { id, quantity, at }) and says whether anything the

@@ -1,10 +1,10 @@
 // The count sheet's rules without a screen: the submit that can be repeated, the "count again" rule, the notes lines.
 //   node scratchpad/count_sheet_logic_test.mjs
-import { runCount, runUndo, undoJob, newRow, needsCheck, CountNotSaved, CountUnfinished, CountAlreadySaved } from '../src/lib/countSubmit.js'
+import { runCount, runUndo, undoJob, newRow, needsCheck, sameMoment, CountNotSaved, CountUnfinished, CountAlreadySaved } from '../src/lib/countSubmit.js'
 import {
   rowsToRecheck, composeNotes, offListLine, catalogName, isFilled, countValue, matches, searchText,
   leftLine, withLeftLines, LEFT_RESERVE, scanGuard, stillStands,
-  loadDraft, saveDraft, storedDraft, clearDraft, renewDraftId, withLease, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
+  loadDraft, saveDraft, storedDraft, storedRev, clearDraft, renewDraftId, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
 } from '../src/lib/countDraft.js'
 import { countUnitWord } from '../src/lib/caseUnit.js'
 
@@ -309,7 +309,41 @@ console.log('header and items')
   eq('count deleted before finishing: stops', [again, stock(w)], ['CountNotSaved:deleted', S()])
 }
 
+console.log('two phones, one row, the same mark')
+{
+  const real = crypto.getRandomValues
+  // Both clocks behind the row's stamp and the dice loaded: the two phones make the very same mark.
+  crypto.getRandomValues = (a) => a.fill(0)
+  const w = world({ a: 10 }); w.db.inv.get('a').at = '2099-01-01T00:00:00.123456+00:00'
+  const one = w.start({ a: -2 }, 'c1'); const phone2 = world({}); const io2 = { ...w.io, save: phone2.io.save, drop: phone2.io.drop, recorded: () => {} }
+  const w2 = w.tab(); const two = w2.start({ a: -3 }, 'c2'); io2.save = () => true
+  w.after(io2, 'insertItems', () => {}); const realWrite = io2.writeIfUnchanged
+  io2.writeIfUnchanged = async (row, q) => { await go(one, w.io); return realWrite(row, q) }     // the first phone gets there first
+  const r = await go(two, io2)
+  eq('the loser does not take the winner for itself', [r, stock(w).a, why(one), why(two), one.rows[0].stamp === two.rows[0].stamp], ['ok', 8, ['done'], ['changed'], true])
+  const u = undoJob(two); await runUndo(u, io2, { pause: 0 })
+  eq('and its Undo gives nothing back', [stock(w).a, u.unsure], [8, ['a']])
+  crypto.getRandomValues = real
+  const marks = new Set(); let later = true
+  for (let i = 0; i < 300; i++) {
+    const v = world({ a: 10 }); v.db.inv.get('a').at = '2099-01-01T00:00:00.123456+00:00'; const p = v.start({ a: -1 }); await go(p, v.io)
+    marks.add(p.rows[0].stamp); later = later && p.rows[0].stamp > '2099-01-01T00:00:00.123456' && /\.\d{6}Z$/.test(p.rows[0].stamp)
+  }
+  ok('without loaded dice the marks differ, are later, and are exact to the microsecond', marks.size >= 298 && later, String(marks.size))
+  eq('the same moment, as we write it and as the database gives it back', [
+    sameMoment('2026-12-22T17:00:00.123450Z', '2026-12-22T17:00:00.12345+00:00'), sameMoment('2026-12-22T17:00:00.000000Z', '2026-12-22T17:00:00+00:00'),
+    sameMoment('2026-12-22T17:00:00.123456Z', '2026-12-22T17:00:00.123457+00:00'), sameMoment('2026-12-22T17:00:00.123456Z', null)], [true, true, false, false])
+}
+
 console.log('undo')
+{
+  // What did not fit in the notes is still known when the answer to the last step is lost and the page is refreshed.
+  const w = world(S()); await go(w.start(D), w.io); const p = w.undo(); w.move('b', 5); w.db.inv.get('b').quantity = 0
+  w.plan.write = ['twice']; w.after(w.io, 'readQuantities', () => w.move('b', 1))
+  const note = w.io.noteLeft; w.io.noteLeft = async (q) => { await note(q); q.view.leftCut = 2 }
+  w.plan.removeHeader = ['lost']; const r = await back(p, w.io); const q = w.reload(); const again = await back(q, w.io)
+  eq('undo: what was cut from the notes survives a refresh', [r, again, q.view.leftCut, why(q).filter(x => x === 'changed').length], ['CountUnfinished', 'ok', 2, 1])
+}
 {
   const w = world(S()); await go(w.start(D), w.io); const r = await back(w.undo(), w.io)
   eq('gives back exactly what was taken, count removed', [r, stock(w), w.db.heads.get('c1').deleted], ['ok', S(), true])
@@ -428,14 +462,7 @@ console.log('draft')
   eq('an empty sheet already has its id on record', [loadDraft('M', 'u1', list), seen.rev === r1, /-/.test(seen.count_id)], [null, true, true])
   const r2 = saveDraft('M', { ...emptyDraft('u1', list, seen.count_id), counts: { more: '7' } })
   eq('another save is another rev under the same id', [r2 !== r1, storedDraft('M', 'u1').rev === r2, loadDraft('M', 'u1', list).count_id === seen.count_id], [true, true, true])
-  // Without Web Locks.
-  const T0 = { hold: 60, beat: 20, settle: 5 }; let running = 0; let most = 0
-  const job = async () => { most = Math.max(most, ++running); await new Promise(r => setTimeout(r, 90)); running--; return 'done' }
-  const got = await Promise.all([withLease('L', job, T0), withLease('L', job, T0), new Promise(r => setTimeout(r, 80)).then(() => withLease('L', job, T0))])
-  eq('one at a time, also for longer than one lease', [most, got.filter(x => x === 'done').length, got.filter(x => x === 'busy').length], [1, 1, 2])
-  eq('free again afterwards', await withLease('L', job, T0), 'done')
-  localStorage.setItem('lv_count_lease_v1:L', JSON.stringify({ by: 'dead', until: Date.now() - 1 }))
-  eq('a closed tab does not block for ever', await withLease('L', job, T0), 'done')
+  eq('the rev on disk: also of an old draft, null when there is none', [storedRev('M', 'u1') === r2, storedDraft('M', 'u1', Date.now() + DRAFT_MAX_AGE_MS + 1000), (clearDraft('M', 'u1'), storedRev('M', 'u1'))], [true, null, null])
   ok('id looks like a uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(newCountId()))
 }
 
