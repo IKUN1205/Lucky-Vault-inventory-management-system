@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { supabase } from '../lib/supabase'
+import { supabase, allRows } from '../lib/supabase'
 import {
   ShieldCheck,
   Upload,
@@ -215,7 +215,7 @@ export default function Audit() {
       setLoading(true)
       setPageError(null)
       const [prodRes, mapRes, locRes] = await Promise.all([
-        supabase.from('products').select('id, name, brand, language').order('name'),
+        allRows(() => supabase.from('products').select('id, name, brand, language').order('name').order('id')),
         supabase.from('platform_product_mappings').select('external_name, product_id, ignore').eq('platform', PLATFORM),
         // Pull every stream room location so the user can pick which one
         // to audit against. ilike with 'stream' to filter out warehouse /

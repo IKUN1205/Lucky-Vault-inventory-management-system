@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { supabase, updateProductBarcode } from '../lib/supabase'
+import { supabase, allRows, updateProductBarcode } from '../lib/supabase'
 import { ToastContainer, useToast } from '../components/Toast'
 import Instructions from '../components/Instructions'
 import BarcodeScanner from '../components/BarcodeScanner'
@@ -47,13 +47,14 @@ export default function ProductBarcodes() {
   const loadProducts = async () => {
     setLoading(true)
     try {
-      const { data, error } = await supabase
+      const { data, error } = await allRows(() => supabase
         .from('products')
         .select('id, brand, name, category, language, type, barcode, active')
         .in('type', ['Sealed', 'Pack'])
         .order('brand', { ascending: true })
         .order('language', { ascending: true })
         .order('name', { ascending: true })
+        .order('id'))
       if (error) throw error
       setProducts(data || [])
     } catch (err) {

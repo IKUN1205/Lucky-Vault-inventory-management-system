@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import * as XLSX from 'xlsx'
-import { supabase } from '../lib/supabase'
+import { supabase, allRows } from '../lib/supabase'
 import { confirmNoDuplicates } from '../lib/duplicateGuard'
 import {
   Package,
@@ -121,7 +121,7 @@ export default function StorefrontImport() {
       setLoading(true)
       setPageError(null)
       const [prodRes, mapRes, locRes] = await Promise.all([
-        supabase.from('products').select('id, name, brand, language, type, category').order('name'),
+        allRows(() => supabase.from('products').select('id, name, brand, language, type, category').order('name').order('id')),
         supabase.from('platform_product_mappings').select('external_name, product_id, ignore').eq('platform', PLATFORM),
         supabase.from('locations').select('id, name').eq('name', TARGET_LOCATION_NAME).maybeSingle(),
       ])

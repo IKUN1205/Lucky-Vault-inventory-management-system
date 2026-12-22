@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { supabase } from '../lib/supabase'
+import { supabase, allRows } from '../lib/supabase'
 import { ToastContainer, useToast } from '../components/Toast'
 import { Link2, Plus, Trash2, Search } from 'lucide-react'
 
@@ -29,12 +29,13 @@ export default function ProductMapping() {
           .from('product_aliases')
           .select('*, product:products(id, name, brand, type, language)')
           .order('external_name'),
-        supabase
+        allRows(() => supabase
           .from('products')
           .select('*')
           .eq('active', true)
           .order('brand')
           .order('name')
+          .order('id'))
       ])
       
       setAliases(aliasesRes.data || [])

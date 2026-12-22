@@ -29,18 +29,16 @@ export const convertToUSD = (amount, currency) => {
 }
 
 // Data fetching helpers
-export const fetchProducts = async (filters = {}) => {
+export const fetchProducts = async (filters = {}) => fetchAllPages(() => {
   let query = supabase.from('products').select('*').eq('active', true)
-  
+
   if (filters.brand) query = query.eq('brand', filters.brand)
   if (filters.type) query = query.eq('type', filters.type)
   if (filters.language) query = query.eq('language', filters.language)
   if (filters.breakable !== undefined) query = query.eq('breakable', filters.breakable)
-  
-  const { data, error } = await query.order('brand').order('type').order('name')
-  if (error) throw error
-  return data || []
-}
+
+  return query.order('brand').order('type').order('name').order('id')
+})
 
 export const fetchLocations = async (type = null) => {
   let query = supabase.from('locations').select('*').eq('active', true)
@@ -172,7 +170,7 @@ export const fetchInventory = async (locationId = null) => {
   return data || []
 }
 
-export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo = null) => {
+export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo = null) => fetchAllPages(() => {
   let query = supabase
     .from('acquisitions')
     .select(`
@@ -186,11 +184,9 @@ export const fetchAcquisitions = async (status = null, dateFrom = null, dateTo =
   if (status) query = query.eq('status', status)
   if (dateFrom) query = query.gte('date_purchased', dateFrom)
   if (dateTo) query = query.lte('date_purchased', dateTo)
-  
-  const { data, error } = await query.order('date_purchased', { ascending: false })
-  if (error) throw error
-  return data || []
-}
+
+  return query.order('date_purchased', { ascending: false }).order('id')
+})
 
 export const fetchHighValueItems = async (status = null) => {
   let query = supabase
@@ -4730,6 +4726,9 @@ export const moveSlabToLocation = async ({
 // column (or tiebreak on id): paging an unstable sort skips/duplicates
 // rows across page boundaries.
 const PAGE = 1000
+// Same, in the { data, error } shape a plain query returns.
+export const allRows = (buildQuery) => fetchAllPages(buildQuery).then(data => ({ data, error: null }), error => ({ data: null, error }))
+
 export async function fetchAllPages(buildQuery) {
   const out = []
   for (let from = 0; ; from += PAGE) {
