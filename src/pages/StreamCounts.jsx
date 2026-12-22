@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import {
   fetchLocations,
   fetchUsers,
@@ -7,29 +8,39 @@ import {
   createStreamCountItems,
   softDeleteStreamCount,
   createUser,
-  updateInventory,
-  fetchStreamCounts,
+  fetchRecentStreamCounts,
+  fetchCountRoster,
   fetchStreamCountItems,
   fetchOpenSurplus,
   fetchStockElsewhere,
-  touchInventoryLastUpdated
+  touchInventoryLastUpdated,
+  fetchStreamCountHead,
+  patchStreamCount,
+  fetchCountedItems,
+  fetchMeasuredSince,
+  fetchRoomQuantities,
+  setQuantityIfUnchanged,
+  fetchCountCatalog
 } from '../lib/supabase'
 import { ToastContainer, useToast } from '../components/Toast'
 import Instructions from '../components/Instructions'
-import { BrandChip, LangChip } from '../components/ProductChips'
-import ProductThumb from '../components/ProductThumb'
+import CountSheet from '../components/count/CountSheet'
 import { isLedgerRoomName } from '../lib/countRooms.js'
-import { categoryOf, categoryLabel, categoryRank } from '../lib/countCategories'
-import { isCaseProduct, countUnitLabel, countUnitHint } from '../lib/caseUnit.js'
+import { categoryOf, categoryRank } from '../lib/countCategories'
+import { isCaseProduct, countUnitLabel, countUnitHint, countUnitWord } from '../lib/caseUnit.js'
+import useCountImages from '../lib/useCountImages'
+import {
+  newCountId, emptyDraft, loadDraft, saveDraft, storedDraft, clearDraft, withLease,
+  renewDraftId, savePending, loadPending, clearPending, listPending,
+  blanksOf, countValue, rowsToRecheck, composeNotes, leftLine, withLeftLines, LEFT_RESERVE, stillStands
+} from '../lib/countDraft'
+import { runCount, runUndo, undoJob, newRow, needsCheck, pool, PARALLEL, CountNotSaved, CountAlreadySaved } from '../lib/countSubmit'
 import { 
   ClipboardList, 
   Play, 
-  Save, 
   AlertTriangle, 
   CheckCircle, 
   Package,
-  Clock,
-  User,
   ChevronDown,
   ChevronUp,
   History
@@ -42,9 +53,6 @@ const extractLaunchName = (fullName, category) => {
   const categoryPattern = new RegExp(`\\s*${category}\\s*$`, 'i')
   return fullName.replace(categoryPattern, '').trim() || fullName
 }
-
-// BrandChip + LangChip now live in ../components/ProductChips (shared with ViewInventory
-// so the inventory list and the counting UI distinguish EN/JP/CN identically).
 
 // `total_sold` is expected − actual, which is only a sales figure when
 // `expected` was right. The report says so on screen and in Lark, but that
@@ -88,21 +96,6 @@ export const buildCountNotes = (freeText, items, carried, unknown) => {
   const room = MAX_COUNT_NOTES - marker.length - 1
   const tail = room > 0 ? user.slice(0, room) : ''
   return [marker, tail].filter(Boolean).join('\n')
-}
-
-// Blind-count "is this box actually counted?" — the ONE predicate shared by the
-// M/N progress display and the blank-row list in handleSubmitCount's confirm,
-// so they can never disagree. Counts are stored as RAW input strings (see
-// handleCountChange): a value counts only if it trims to a non-empty, finite,
-// NON-NEGATIVE number. Blank/garbage boxes are ALLOWED (they record as 0 after
-// the bilingual confirm — Gary 2026-07-03 incident decision); this predicate
-// just decides what shows as "counted" vs "blank".
-const isCounted = (v) => {
-  if (v === null || v === undefined) return false
-  const s = String(v).trim()
-  if (s === '') return false
-  const n = Number(s)
-  return Number.isFinite(n) && n >= 0
 }
 
 // Rooms that can be counted on this page (filter for only these).
@@ -152,6 +145,18 @@ const ROSTER_DAYS = 60
 const NEW_PERSON_DAYS = 14
 const SHOW_EVERYONE = '__everyone'
 
+// The catalog behind "Item not on the list": loaded the first time that is opened, kept until the page is reloaded.
+let catalogPromise = null
+const loadCatalog = () => {
+  catalogPromise ||= fetchCountCatalog().catch(err => { catalogPromise = null; throw err })
+  return catalogPromise
+}
+
+// One submit per room at a time, also across two tabs of the same browser.
+const withRoomLock = (locationId, fn) => (navigator.locks?.request
+  ? navigator.locks.request(`lv-count:${locationId}`, { ifAvailable: true }, lock => (lock ? fn() : 'busy'))
+  : withLease(locationId, fn))
+
 export default function StreamCounts() {
   const { toasts, addToast, removeToast } = useToast()
   
@@ -160,8 +165,8 @@ export default function StreamCounts() {
   const [users, setUsers] = useState([])
   const [inventory, setInventory] = useState([])
   const [recentCounts, setRecentCounts] = useState([])
-  // Every count loaded at start — only used to work out who works each room.
-  const [allCounts, setAllCounts] = useState([])
+  // Who counted where in the last ROSTER_DAYS — only used to work out who works each room.
+  const [roster, setRoster] = useState([])
   const [showEveryone, setShowEveryone] = useState(false)
   // Surplus this room was already carrying BEFORE this count, keyed by product.
   // Loaded with the room's inventory and deliberately never rendered on the
@@ -195,14 +200,16 @@ export default function StreamCounts() {
     count_date: new Date().toLocaleDateString('en-CA') // YYYY-MM-DD, local time
   })
   
-  // Count data - maps product_id to actual count
-  const [counts, setCounts] = useState({})
-
-  // Optional free-text notes from the counter — anomalies / extra items
-  // physically in the room but NOT on the count list. Persisted on the
-  // stream_count row for later LLM processing. Purely optional — never
-  // affects whether a count can be submitted.
-  const [countNotes, setCountNotes] = useState('')
+  // The open count sheet: { key, draft, restored }. The numbers themselves live in CountSheet and in the saved draft, so
+  // typing one does not redraw this page.
+  const [sheet, setSheet] = useState(null)
+  // The id this count will be saved under. Made with the draft and kept through retries, so a repeated submit lands on the
+  // same row instead of creating a second count.
+  const countId = useRef(null)
+  const draftRev = useRef(null)     // the stored draft as this tab last read or wrote it
+  const busy = useRef(false)
+  // Counts that were recorded (or may have been) but whose stock updates did not finish.
+  const [unfinished, setUnfinished] = useState(listPending)
 
   // For "Other" user option
   const [showNewStreamer, setShowNewStreamer] = useState(false)
@@ -215,6 +222,10 @@ export default function StreamCounts() {
 
   useEffect(() => {
     loadData()
+    // On its own, so the page does not wait for it. Until it is here (or if it fails) the lists show everyone.
+    fetchCountRoster(new Date(Date.now() - ROSTER_DAYS * 864e5).toISOString())
+      .then(setRoster)
+      .catch(err => console.warn('[roster] could not be loaded, showing everyone:', err))
   }, [])
 
   const loadData = async () => {
@@ -222,7 +233,7 @@ export default function StreamCounts() {
       const [locData, userData, countsData] = await Promise.all([
         fetchLocations('Physical'),
         fetchUsers(),
-        fetchStreamCounts(null, null, null)
+        fetchRecentStreamCounts(10)
       ])
       
       // Filter to only stream rooms
@@ -233,8 +244,7 @@ export default function StreamCounts() {
       )
       setLocations(streamRooms)
       setUsers(userData)
-      setAllCounts(countsData)
-      setRecentCounts(countsData.slice(0, 10)) // Last 10 counts
+      setRecentCounts(countsData)
     } catch (error) {
       console.error('Error loading data:', error)
       addToast('Failed to load data', 'error')
@@ -243,9 +253,13 @@ export default function StreamCounts() {
     }
   }
 
+  // Returns the rows, or null when they could not be loaded.
   const loadInventoryForLocation = async (locationId) => {
     try {
-      const invData = await fetchInventoryForRoom(locationId)
+      // One read of the open surplus for both uses: which rows are on the sheet, and how the sold figures are labelled.
+      const surplus = fetchOpenSurplus(locationId)
+      surplus.catch(() => {}) // each of the two readers deals with a failure itself
+      const invData = await fetchInventoryForRoom(locationId, surplus)
       // Count-sheet ordering (Gary 2026-07-05, streamer feedback): rooms like TikTok carry a
       // long tail of inventory that hasn't moved in weeks, and re-counting it top-of-list every
       // session is painful. Put RECENTLY ACTIVE rows first (last_updated within 7 days = fresh
@@ -269,6 +283,8 @@ export default function StreamCounts() {
         _isCase: isCaseProduct(inv.product),
         _unitLabel: countUnitLabel(inv.product),
         _caseHint: countUnitHint(inv.product),
+        _unit: countUnitWord(inv.product),
+        _launch: extractLaunchName(inv.product?.name, inv.product?.category),
       })).sort((a, b) =>
         (categoryRank(a._cat) - categoryRank(b._cat)) ||
         (Number(b._fresh) - Number(a._fresh)) ||
@@ -280,21 +296,11 @@ export default function StreamCounts() {
       // the same way every night.
       setInventory(decorated)
       
-      // Blind count: initialize every product's count to blank ('') so the
-      // streamer never sees the system's expected quantity — they must type
-      // what they physically count. Do NOT pre-fill with inv.quantity.
-      const initialCounts = {}
-      invData.forEach(inv => {
-        initialCounts[inv.product_id] = ''
-      })
-      setCounts(initialCounts)
-      setCountNotes('') // fresh notes for each new count session
-
       // What this room was already counting above the books. Best-effort: a
       // failure here must never block a count, it only costs us the qualifier
       // on the sold numbers.
       try {
-        const open = await fetchOpenSurplus(locationId)
+        const open = await surplus.catch(() => fetchOpenSurplus(locationId))
         const map = {}
         open.forEach(o => { map[o.product_id] = o })
         setCarriedSurplus(map)
@@ -308,9 +314,11 @@ export default function StreamCounts() {
         setCarriedSurplus({})
         setSurplusUnknown(true)
       }
+      return decorated
     } catch (error) {
       console.error('Error loading inventory:', error)
       addToast('Failed to load inventory', 'error')
+      return null
     }
   }
 
@@ -337,17 +345,6 @@ export default function StreamCounts() {
     }
   }
 
-  const handleCountChange = (productId, value) => {
-    // Store the RAW input string — no parseInt here. The old `parseInt(value)
-    // || 0` silently turned any unparsable input into a 0 count, which on a
-    // blind count records a fake "sold out". Validation lives in isCounted()
-    // (gate + progress); the submit path coerces with Number() at write time.
-    setCounts(c => ({
-      ...c,
-      [productId]: value
-    }))
-  }
-
   // Ledger rooms (Front Store / Master): same blind count, but nobody is
   // streaming and sales are already recorded elsewhere — the streamer field
   // disappears and every "sold" label becomes "short vs book".
@@ -359,7 +356,7 @@ export default function StreamCounts() {
     if (showEveryone || !ROSTER_ROOM_NAMES.some(n => n.toLowerCase() === roomName.toLowerCase())) return users
     const since = Date.now() - ROSTER_DAYS * 864e5
     const ids = new Set()
-    for (const c of allCounts) {
+    for (const c of roster) {
       if (c.location_id !== form.location_id || !(new Date(c.count_time).getTime() >= since)) continue
       if (c.streamer_id) ids.add(c.streamer_id)
       if (c.counted_by_id) ids.add(c.counted_by_id)
@@ -378,7 +375,17 @@ export default function StreamCounts() {
       addToast('Please select a stream room', 'error')
       return
     }
+    if (busy.current) return
+    if (loadPending(form.location_id)) {
+      setUnfinished(listPending())
+      addToast('The last count of this room is not finished yet. Press "Finish now" first.', 'error')
+      return
+    }
+    busy.current = true          // from here on: a second press while this is loading does nothing
+    try { await startCount() } finally { busy.current = false }
+  }
 
+  const startCount = async () => {
     // Handle new streamer
     let streamerId = form.streamer_id
     if (showNewStreamer && newStreamerName.trim()) {
@@ -386,6 +393,9 @@ export default function StreamCounts() {
         const newUser = await createUser(newStreamerName.trim())
         streamerId = newUser.id
         setUsers(u => [...u, newUser])
+        setForm(f => ({ ...f, streamer_id: newUser.id }))
+        setShowNewStreamer(false)     // they are in the list now: a second Start must not create them again
+        setNewStreamerName('')
       } catch (error) {
         addToast('Failed to create new user', 'error')
         return
@@ -427,46 +437,73 @@ export default function StreamCounts() {
     // Ledger count: the counter stands in for the (required) streamer column.
     if (ledgerRoom) streamerId = counterId
 
-    // Update form with resolved IDs
-    setForm(f => ({ ...f, streamer_id: streamerId, counted_by_id: counterId }))
-    
-    // Load inventory for the selected room
-    await loadInventoryForLocation(form.location_id)
-    
-    setStep(2)
+    await openSheet({ location_id: form.location_id, streamer_id: streamerId, counted_by_id: counterId })
   }
 
-  const handleSubmitCount = async () => {
-    // ---- Blank = 0 (Gary 2026-07-03, incident decision) ----
-    // The original hard gate (every box mandatory) locked streamers out —
-    // 25-box rooms + old muscle memory of the prefilled flow meant nobody
-    // could submit ("tried 3 times and it doesn't record"). New rule per
-    // Gary: a blank box means 0 (sold out). Still blind — no expected values
-    // are revealed — but before writing, list the blank rows in a bilingual
-    // confirm so an OVERLOOKED row (still on the shelf, just missed) doesn't
-    // silently zero its inventory and inflate the streamer's sales.
-    const blanks = inventory.filter(inv => !isCounted(counts[inv.product_id]))
-    // ---- All-blank hard stop (2026-07-06 incident) ----
-    // A sheet with EVERY box blank is never a real count — it's a failed
-    // input session (William's browser dropped all keystrokes; the blank=0
-    // confirm then recorded the whole room as sold out and zeroed its
-    // inventory, which had to be retracted). blank=0 stays for partial
-    // sheets; a 100%-blank submit is refused outright.
-    if (inventory.length > 0 && blanks.length === inventory.length) {
-      addToast('Every box is blank — nothing to submit. If typing does nothing, refresh the page or restart the browser and try again.', 'error')
-      return
-    }
-    if (blanks.length > 0) {
-      const names = blanks.slice(0, 8)
-        .map(inv => extractLaunchName(inv.product?.name, inv.product?.category) || 'Unknown')
-        .join('\n  · ')
-      const more = blanks.length > 8 ? `\n  · …+${blanks.length - 8} more` : ''
-      const proceed = confirm(
-        `${blanks.length} product(s) left blank — they will be recorded as 0 (${ledgerRoom ? 'none on the shelf' : 'sold out'}):\n  · ${names}${more}\n\n` +
-        `Gone? press OK. Still on the shelf? press Cancel and count them.`
-      )
-      if (!proceed) return
-    }
+  // Loads the room and shows its sheet, with the saved numbers if there are any. If the room does not load, stay here:
+  // the sheet would otherwise open on the rows of whichever room was opened before.
+  const openSheet = async (who) => {
+    const rows = await loadInventoryForLocation(who.location_id)
+    if (!rows) return null
+    const saved = loadDraft(who.location_id, who.counted_by_id, rows)
+    // Stored even while it is empty, so a second tab of this browser works on the same count and not on a copy of it.
+    const there = storedDraft(who.location_id, who.counted_by_id)
+    const draft = saved || emptyDraft(who.counted_by_id, rows, there?.count_id)
+    countId.current = draft.count_id
+    draftRev.current = there ? there.rev : saveDraft(who.location_id, draft)
+    // The form decides which room and which people the count is filed under. It could be changed while the room was
+    // loading, so put back what this sheet was opened for.
+    setForm(f => ({ ...f, ...who }))
+    setSheet({ key: newCountId(), draft, restored: Boolean(saved) })
+    setStep(2)
+    return draft
+  }
+
+  const startOver = () => {
+    clearDraft(form.location_id, form.counted_by_id)
+    const draft = emptyDraft(form.counted_by_id, inventory)
+    countId.current = draft.count_id
+    draftRev.current = saveDraft(form.location_id, draft)
+    setSheet({ key: newCountId(), draft, restored: false })
+  }
+
+  // Another tab of this browser has gone on with this count since this one last looked: show those numbers. An older tab
+  // must neither write over them nor submit without them.
+  const showNewer = (counterId) => {
+    const there = storedDraft(form.location_id, counterId)
+    if (!there || there.rev === draftRev.current) return false
+    draftRev.current = there.rev
+    const draft = loadDraft(form.location_id, counterId, inventory)
+    if (!draft) return false
+    countId.current = draft.count_id
+    setSheet({ key: newCountId(), draft, restored: true })
+    addToast('This count was changed in another tab. These are the latest numbers.', 'info', { duration: 9000 })
+    return true
+  }
+
+  // The notes column also carries the SOLD_MEASURE marker. How long that gets is only known at submit, and it depends on
+  // which rows came in under the book — so the sheet reserves the longest it could be, and nothing the counter wrote is
+  // ever cut off. LEFT_RESERVE is for the line about stock that could not be settled (withLeftLines).
+  const notesMax = useMemo(() => {
+    const worst = buildCountNotes('', inventory.map(i => ({ product_id: i.product_id, difference: -1 })), carriedSurplus, surplusUnknown)
+    return MAX_COUNT_NOTES - LEFT_RESERVE - (worst ? worst.length + 1 : 0)
+  }, [inventory, carriedSurplus, surplusUnknown])
+  const images = useCountImages(inventory)
+  const recheckIds = (counts) => rowsToRecheck(inventory, counts, carriedSurplus, surplusUnknown)
+  const keepDraft = (d) => {
+    if (showNewer(d.counter_id)) return true
+    draftRev.current = saveDraft(form.location_id, { ...d, count_id: countId.current })
+    return draftRev.current !== false
+  }
+
+  const handleSubmitCount = async (draft) => {
+    const { counts, extras, notes: typedNotes } = draft
+    // Every row needs a number (Gary 2026-12-22, approved on the test page). From 2026-07-03 until then a blank row was
+    // recorded as 0 after a confirm; now "None left" is one tap, and a row nobody looked at stays visibly blank. The
+    // sheet only offers Submit when nothing is blank and refuses an all-blank sheet by name (2026-07-06: a browser that
+    // dropped every keystroke zeroed a whole room); this is the same rule once more, next to the write.
+    if (busy.current || !inventory.length || blanksOf(inventory, counts).length) return
+    if (showNewer(draft.counter_id)) return
 
     // ---- Stale-room guard (L3) ----
     // If this room hasn't been counted in a long time, ANOTHER streamer
@@ -503,6 +540,7 @@ export default function StreamCounts() {
       console.warn('[stale-room guard] failed, proceeding without prompt:', err)
     }
 
+    busy.current = true
     setSubmitting(true)
 
     try {
@@ -522,22 +560,7 @@ export default function StreamCounts() {
       
       inventory.forEach(inv => {
         const expected = Math.floor(Number(inv.quantity)) || 0
-        // Blank = 0 (Gary 2026-07-03): an empty / non-numeric box records 0 —
-        // sold out. The bilingual confirm above already listed every blank row
-        // and the streamer OK'd it, so this is deliberate, not an accident.
-        // (History: blank used to coerce to `expected` as a crash guard against
-        // writing '' into the integer actual_qty column — that would silently
-        // count a missed row as "unchanged", the lazy path the blind count
-        // exists to kill. 0 keeps the column integer-safe AND honest.)
-        const raw = counts[inv.product_id]
-        const n = Number(String(raw ?? '').trim())
-        // Clamp to a sane physical ceiling (Codex: Number('1e20') is finite and
-        // would overflow the Postgres integer actual_qty). A fat-fingered huge
-        // value becomes 100000 -> shows up as a giant +discrepancy the manager
-        // reviews, instead of a DB error or a silent zero.
-        const actual = (raw === '' || raw === null || raw === undefined || !Number.isFinite(n))
-          ? 0
-          : Math.min(Math.max(0, Math.floor(n)), 100000)
+        const actual = countValue(counts[inv.product_id])   // whole number, 0 to 100000; blanks never get this far
         const diff = actual - expected
 
         if (diff < 0) {
@@ -547,6 +570,7 @@ export default function StreamCounts() {
         }
 
         items.push({
+          id: newCountId(),       // made here so a request the browser sends twice cannot add the row twice
           product_id: inv.product_id,
           expected_qty: expected,
           actual_qty: actual,
@@ -554,58 +578,25 @@ export default function StreamCounts() {
         })
       })
       
-      // A zero-grace row the counter found goods on: restart its 48h clock so
-      // the row stays on the next sheet while the dispute is open (the found
-      // units themselves are NOT written — positive diffs never are). Must
-      // happen BEFORE createStreamCount or the R2 rule reads the stamp as
-      // "book touched after the count" and voids this count's own surplus.
-      // Best-effort: a failed stamp only means the row ages out on the old
-      // clock — never block the count over it.
-      for (const it of items) {
-        if (it.expected_qty === 0 && it.actual_qty > 0) {
-          try {
-            await touchInventoryLastUpdated(it.product_id, form.location_id)
-          } catch (touchErr) {
-            console.warn('[zero-grace] last_updated stamp failed (row will age out on the old clock):', touchErr)
-          }
-        }
+      const note = composeNotes(extras, typedNotes)
+      const notes = buildCountNotes(note, items, carriedSurplus, surplusUnknown)
+      if (note && !notes.endsWith(note)) {
+        addToast('The notes are too long to save. Shorten them, then submit.', 'error')
+        return
       }
 
-      // Create stream count record
-      const streamCount = await createStreamCount({
-        location_id: form.location_id,
-        streamer_id: form.streamer_id,
-        counted_by_id: form.counted_by_id,
-        count_time: countTimeString,
-        status: totalDiscrepancies > 0 ? 'has_discrepancies' : 'complete',
-        total_sold: totalSold,
-        total_discrepancies: totalDiscrepancies,
-        // Optional free-text anomaly notes (extra items in the room, damage,
-        // etc.) for later LLM processing. The `notes` column already exists on
-        // stream_counts; createStreamCount inserts the object as-is. Capped at
-        // 1000 chars (matches the textarea maxLength) so a stray giant paste
-        // can't bloat rows or the Lark webhook (Codex 2026-07-01).
-        notes: buildCountNotes(countNotes, items, carriedSurplus, surplusUnknown)
-      })
-      
-      // Add stream_count_id to items and insert. If the items insert fails, roll
-      // back the header we just created so we don't leave an ORPHAN stream_count
-      // (a header with 0 items + no inventory change that still inflates report
-      // totals). 2026-06-30: 6 such orphans were created by a blank-count retry.
-      const itemsWithId = items.map(item => ({
-        ...item,
-        stream_count_id: streamCount.id
-      }))
-      try {
-        await createStreamCountItems(itemsWithId)
-      } catch (itemsErr) {
-        try { await softDeleteStreamCount(streamCount.id) } catch (cleanupErr) {
-          console.error('[stream-count] orphan cleanup failed:', cleanupErr)
-        }
-        throw itemsErr
+      const nameOf = (id) => users.find(u => u.id === id)?.name
+      const products = {}
+      const carried = {}
+      for (const inv of inventory) {
+        const { id, name, brand, category, language } = inv.product || {}
+        products[inv.product_id] = { id, name, brand, category, language }
+        const c = carriedSurplus[inv.product_id]
+        if (c) carried[inv.product_id] = { streak: c.streak, since: c.since }
       }
-      
-      // Update inventory for each changed item.
+
+      // The whole job in one record. runCount writes it step by step and keeps it in localStorage, so a refresh or a lost
+      // connection continues it instead of starting it again (src/lib/countSubmit.js).
       //
       // POLICY (Gary 2026-07-14 "先转库才可以有库存"): a stream count may only
       // DECREMENT room inventory (sales / shrink). It must NOT create inventory
@@ -616,21 +607,253 @@ export default function StreamCounts() {
       // decremented, so the same units were counted twice and the total
       // inflated over time. Positive diffs are still recorded in
       // stream_count_items (audit) + surfaced in the report/Lark as
-      // "needs transfer-in", but they no longer touch inventory.
-      const appliedDeltas = []  // for undo (only downward deltas are applied)
-      for (const item of items) {
-        if (item.difference < 0) {
-          await updateInventory(
-            item.product_id,
-            form.location_id,
-            item.difference // sale / shrink — decrement only
-          )
-          appliedDeltas.push({ product_id: item.product_id, delta: item.difference })
+      // "needs transfer-in", but they no longer touch inventory: `rows` only
+      // holds the negative ones.
+      const job = {
+        id: countId.current,
+        location_id: form.location_id,
+        stage: 'header',
+        header: {
+          location_id: form.location_id,
+          streamer_id: form.streamer_id,
+          counted_by_id: form.counted_by_id,
+          count_time: countTimeString,
+          status: totalDiscrepancies > 0 ? 'has_discrepancies' : 'complete',
+          total_sold: totalSold,
+          total_discrepancies: totalDiscrepancies,
+          notes
+        },
+        items,
+        // A zero-grace row the counter found goods on: restart its 48h clock so
+        // the row stays on the next sheet while the dispute is open (the found
+        // units themselves are NOT written — positive diffs never are). Must
+        // happen BEFORE the header is created or the R2 rule reads the stamp as
+        // "book touched after the count" and voids this count's own surplus.
+        touch: items.filter(i => i.expected_qty === 0 && i.actual_qty > 0).map(i => i.product_id),
+        rows: items.filter(i => i.difference < 0).map(i => {
+          const inv = inventory.find(r => r.product_id === i.product_id)
+          return newRow(i.product_id, i.difference, { inv: inv.id, before: Number(inv.quantity), at: inv.last_updated ?? null })
+        }),
+        view: {
+          room: locations.find(l => l.id === form.location_id)?.name,
+          streamer: nameOf(form.streamer_id),
+          counted_by: nameOf(form.counted_by_id),
+          count_time: localDate.toISOString(),
+          note, products, carried, surplusUnknown
         }
-        // item.difference > 0 (found beyond system): intentionally NOT applied.
-        // A count cannot conjure inventory — these must be transferred in via
-        // Move Inventory (source → this room). Surfaced as a TODO below.
       }
+      // Is the stock still what this sheet was opened with? (A row that is only on the sheet as a reminder has none.)
+      const changed = (stock) => inventory.some(inv => {
+        const now = stock.get(inv.product_id)
+        const was = [Number(inv.quantity) || 0, '', inv.last_updated ?? null]
+        return !stillStands(countValue(counts[inv.product_id]), was, now?.quantity ?? 0, now?.at ?? null)
+      })
+      const outcome = await withRoomLock(form.location_id, async () => {
+        if (loadPending(form.location_id)) return 'busy'   // another tab is on it, or left one unfinished
+        return writeAndReport(job, false, changed)
+      })
+      if (outcome === 'moved') {
+        // The stock of this room changed after this sheet was opened: goods were moved, or somebody else filed a count.
+        // Read it again; the numbers stay, except on the rows that changed.
+        keepDraft(draft)
+        const next = await openSheet({ location_id: form.location_id, streamer_id: form.streamer_id, counted_by_id: form.counted_by_id })
+        if (!next) setStep(1)
+        else addToast(next.recheck.some(id => !next.counts[id])
+          ? 'Something in this room was moved or counted by somebody else meanwhile. Please count the marked rows again, then submit.'
+          : 'Something in this room was moved or counted by somebody else meanwhile. Check your numbers, then submit again.', 'info', { duration: 15000 })
+      }
+      if (outcome === 'busy') {
+        setUnfinished(listPending())
+        setStep(1)
+        addToast('Another count of this room is not finished yet. Finish it first — your numbers are kept.', 'error')
+      }
+    } catch (error) {
+      console.error('Error submitting count:', error)
+      addToast('Failed to submit count', 'error')
+    } finally {
+      busy.current = false
+      setSubmitting(false)
+    }
+  }
+
+  // "Finish now": continue a count that was interrupted, from wherever it stopped.
+  const finishUnfinished = async (locationId) => {
+    if (busy.current) return
+    busy.current = true
+    setSubmitting(true)
+    try {
+      const outcome = await withRoomLock(locationId, async () => {
+        const job = loadPending(locationId)          // read again: another tab may have finished it
+        if (!job) return 'gone'
+        await (job.kind === 'undo' ? undoCount(job) : writeAndReport(job, true))
+      })
+      if (outcome === 'busy') addToast('This count is being saved in another tab.', 'info')
+      if (outcome === 'gone') addToast('This count is already finished.', 'info')
+    } catch (error) {
+      console.error('Error finishing count:', error)
+      addToast('Could not finish the count. Check the internet and press "Finish now" again.', 'error')
+    } finally {
+      setUnfinished(listPending())
+      busy.current = false
+      setSubmitting(false)
+    }
+  }
+
+  // What a count and its Undo both need.
+  const stockIo = (room) => ({
+    // The rows left alone go into the notes, for whoever follows up. Always built on what the counter wrote, so a repeat
+    // writes the same text; an Undo adds its lines to those of the count.
+    noteLeft: (p) => {
+      const undo = p.kind === 'undo'
+      const lines = p.rows.filter(needsCheck)
+        .map(r => leftLine({ name: p.view.products[r.product_id]?.name, qty: Math.abs(r.delta), id: r.product_id, why: r.why, undo }))
+      if (!undo) p.view.leftLines = lines
+      const { notes, cut } = withLeftLines(p.header.notes || '', undo ? [...(p.view.leftLines || []), ...lines] : lines, MAX_COUNT_NOTES)
+      p.view.leftCut = cut
+      return patchStreamCount(p.id, { notes })
+    },
+    getHeader: fetchStreamCountHead,
+    removeHeader: (id) => softDeleteStreamCount(id),
+    measuredSince: fetchMeasuredSince,
+    readQuantities: (ids) => fetchRoomQuantities(room, ids),
+    writeIfUnchanged: setQuantityIfUnchanged
+  })
+  const NO_STORAGE = 'This browser cannot store anything more, so nothing was submitted. Close other tabs of this site or free some space, then try again.'
+
+  const writeAndReport = async (job, resume, changed) => {
+    const room = job.location_id
+    const counter = job.header.counted_by_id
+    try {
+      await runCount(job, {
+        save: () => savePending(job),
+        recorded: () => clearDraft(room, counter, job.id),
+        drop: ({ newId, saved } = {}) => {
+          clearPending(room)
+          if (saved) clearDraft(room, counter, job.id)
+          // That id now belongs to a removed count, so the next try needs another one.
+          if (newId) countId.current = renewDraftId(room, counter)
+        },
+        // Best-effort: a failed stamp only means the row ages out on the old
+        // clock — never block the count over it.
+        touch: (ids) => pool(ids, PARALLEL, id => touchInventoryLastUpdated(id, room).catch(touchErr =>
+          console.warn('[zero-grace] last_updated stamp failed (row will age out on the old clock):', touchErr))),
+        insertHeader: createStreamCount,
+        patchHeader: patchStreamCount,
+        items: fetchCountedItems,
+        insertItems: createStreamCountItems,
+        ...stockIo(room)
+      }, { resume, changed })
+    } catch (error) {
+      if (error instanceof CountAlreadySaved) {
+        addToast('This count was already submitted.', 'info')
+        setStep(1)
+      } else if (error instanceof CountNotSaved && error.why === 'moved') {
+        return 'moved'
+      } else if (error instanceof CountNotSaved && error.why === 'storage') {
+        addToast(NO_STORAGE, 'error', { duration: 15000 })
+      } else if (error instanceof CountNotSaved && error.why === 'taken') {
+        addToast('This room was already submitted from another tab, with other numbers. If yours is a new count, press Submit again — your numbers are still here.', 'error', { duration: 15000 })
+      } else if (error instanceof CountNotSaved) {
+        console.error('[stream-count] not saved:', error)
+        addToast(
+          !resume ? 'Not saved. Your numbers are still here — check the internet and submit again.'
+            : error.why === 'newer' ? 'A newer count of this room was submitted, so this one was not added. If it is still needed, press Start Count — your numbers are still here.'
+              : error.why === 'deleted' ? 'That count was deleted, so there is nothing left to finish.'
+                : 'That count was never saved. Press Start Count — your numbers are still here.',
+          'error', { duration: 9000 })
+      } else {
+        console.error('[stream-count] unfinished:', error)
+        setUnfinished(listPending())
+        setStep(1)
+        addToast('The connection dropped before the count was finished. Press "Finish now" — nothing is counted twice.', 'error', { duration: 9000 })
+      }
+      return
+    }
+    try {
+      await showReport(job)
+    } catch (error) {
+      console.error('[stream-count] saved, but the report failed:', error)
+      clearPending(room)
+      setStep(1)
+      addToast('Your count is saved, but the report could not be shown. It is under Recent Counts.', 'info', { duration: 9000 })
+    }
+  }
+
+  // Not awaited anywhere: a list that fails to reload must not make a saved count look failed.
+  const refreshRecent = () => fetchRecentStreamCounts(10).then(setRecentCounts)
+    .catch(err => console.warn('[stream-count] recent counts not refreshed:', err))
+
+  // Undo gives back exactly the rows that were deducted, with the same protection and the same record as a submit, so
+  // after a dropped connection or a closed page "Finish now" continues it instead of adding the stock twice.
+  const undoCount = async (job) => {
+    const { view } = job
+    const room = job.location_id
+    try {
+      // Removing = soft-delete the count (set deleted=true). Hard-deleting was
+      // the original cause of "Lark says X but DB has no row" — we
+      // keep the row now so the audit trail matches the Lark
+      // notification that already fired. The recent list hides
+      // deleted rows so Session History stays clean.
+      await runUndo(job, { save: () => savePending(job), drop: () => clearPending(room), ...stockIo(room) })
+    } catch (error) {
+      console.error('Undo failed:', error)
+      if (error instanceof CountNotSaved) {
+        addToast(error.why === 'storage' ? NO_STORAGE : 'That count was already removed.', 'error', { duration: 15000 })
+        return
+      }
+      setUnfinished(listPending())
+      setStep(1)
+      addToast('Undo is not finished. Check the internet, then press "Finish now".', 'error', { duration: 15000 })
+      return
+    }
+    clearPending(room)
+    const missed = [...job.unsure, ...job.rows.filter(needsCheck).map(r => r.product_id)].map(id => view.products[id]?.name || id)
+    if (missed.length) {
+      addToast(`Count removed. The stock of these was changed by somebody else and was NOT given back — tell a manager: ${missed.join(', ')}${view.leftCut ? '. The notes were full, so write these down.' : ''}`, 'error', { duration: 60000 })
+    } else {
+      addToast('Undone — stream count reverted, inventory restored', 'info')
+    }
+    refreshRecent()
+    // Send user back to step 1 so they can redo
+    setStep(1)
+
+    // Fire-and-forget Lark "undone" follow-up. The original
+    // stream_count Lark already went out by the time the Undo
+    // toast appears — Lark doesn't support recall, so we send a
+    // second message so the room group knows the prior numbers
+    // are void. Same dual-target dispatch as the original.
+    try {
+      fetch('/api/lark-notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'stream_count_undone',
+          roomName: view.room || 'Unknown room',
+          streamerName: view.streamer || 'Unknown',
+          countedByName: view.counted_by || 'Unknown',
+        }),
+      }).catch(err => console.error('[lark-notify] stream_count_undone request failed:', err))
+    } catch (err) {
+      console.error('[lark-notify] failed to build stream_count_undone payload:', err)
+    }
+  }
+
+  // Everything that happens once a count is completely written: the report, the messages, Undo. Works from the job alone,
+  // because after a refresh there is no form and no sheet to read from.
+  const showReport = async (job) => {
+      const { items, view } = job
+      const room = job.location_id
+      const { surplusUnknown, carried: carriedSurplus } = view
+      const localDate = new Date(view.count_time)
+      const totalSold = job.header.total_sold
+      const totalDiscrepancies = job.header.total_discrepancies
+      const ledger = isLedgerRoomName(view.room)
+
+      // Rows whose stock was changed by somebody else while this count was being written: not touched, listed for a
+      // manager here and in the notes (noteLeft). 'newer' ones need nothing: the later count already settled them.
+      const stuck = job.rows.filter(r => r.state === 'manual').map(r => ({
+        product: view.products[r.product_id], product_id: r.product_id, qty: -r.delta, before: r.before, now: r.now, why: r.why
+      }))
 
       // Build report
       // Qualify every sold figure by how trustworthy the expected it came from
@@ -642,9 +865,8 @@ export default function StreamCounts() {
       const soldItems = items
         .filter(i => i.difference < 0)
         .map(i => {
-          const inv = inventory.find(inv => inv.product_id === i.product_id)
           return {
-            product: inv?.product,
+            product: view.products[i.product_id],
             expected: i.expected_qty,
             actual: i.actual_qty,
             sold: Math.abs(i.difference),
@@ -672,7 +894,7 @@ export default function StreamCounts() {
       try {
         elsewhereMap = await fetchStockElsewhere(
           items.filter(i => i.difference > 0).map(i => i.product_id),
-          form.location_id
+          room
         )
       } catch (elsewhereErr) {
         // Leave it null. Reporting "no source anywhere" because a query failed
@@ -683,11 +905,10 @@ export default function StreamCounts() {
       const discrepancyItems = items
         .filter(i => i.difference > 0)
         .map(i => {
-          const inv = inventory.find(inv => inv.product_id === i.product_id)
           const carried = carriedSurplus[i.product_id]
           const other = elsewhereMap ? (elsewhereMap.get(i.product_id) || { units: 0, sources: [] }) : null
           return {
-            product: inv?.product,
+            product: view.products[i.product_id],
             expected: i.expected_qty,
             actual: i.actual_qty,
             extra: i.difference,
@@ -701,92 +922,62 @@ export default function StreamCounts() {
         })
       
       setReport({
-        stream_count_id: streamCount.id,   // surface the saved ID so the
+        stream_count_id: job.id,           // surface the saved ID so the
                                            // success screen can deep-link
                                            // into per-stream reconciliation
-        location: locations.find(l => l.id === form.location_id)?.name,
-        location_name: locations.find(l => l.id === form.location_id)?.name,
-        streamer: users.find(u => u.id === form.streamer_id)?.name,
-        counted_by: users.find(u => u.id === form.counted_by_id)?.name,
+        location: view.room,
+        location_name: view.room,
+        streamer: view.streamer,
+        counted_by: view.counted_by,
         count_time: localDate,
         total_sold: totalSold,
         total_discrepancies: totalDiscrepancies,
         sold_items: soldItems,
         discrepancy_items: discrepancyItems,
-        note: countNotes.trim() || null,
+        stuck_items: stuck,
+        stuck_cut: view.leftCut || 0,
+        note: view.note || null,
         status: totalDiscrepancies > 0 ? 'has_discrepancies' : 'complete'
       })
-      
-      // Refresh recent counts
-      const countsData = await fetchStreamCounts(null, null, null)
-      setRecentCounts(countsData.slice(0, 10))
-      
-      const streamCountId = streamCount?.id
-      const undoLocationId = form.location_id
-      const undoRoomName = locations.find(l => l.id === form.location_id)?.name || 'Unknown room'
-      const undoStreamerName = users.find(u => u.id === form.streamer_id)?.name || 'Unknown'
-      const undoCountedByName = users.find(u => u.id === form.counted_by_id)?.name || 'Unknown'
-      const undo = async () => {
-        try {
-          // Reverse every inventory delta we applied
-          for (const d of appliedDeltas) {
-            await updateInventory(d.product_id, undoLocationId, -d.delta)
-          }
-          // Soft-delete the count (set deleted=true). Hard-deleting was
-          // the original cause of "Lark says X but DB has no row" — we
-          // keep the row now so the audit trail matches the Lark
-          // notification that already fired. fetchStreamCounts hides
-          // deleted rows so Session History stays clean.
-          if (streamCountId) {
-            await softDeleteStreamCount(streamCountId)
-          }
-          addToast('Undone — stream count reverted, inventory restored', 'info')
-          // Refresh recent counts list
-          const data = await fetchStreamCounts(null, null, null)
-          setRecentCounts(data.slice(0, 10))
-          // Send user back to step 1 so they can redo
-          setStep(1)
 
-          // Fire-and-forget Lark "undone" follow-up. The original
-          // stream_count Lark already went out by the time the Undo
-          // toast appears — Lark doesn't support recall, so we send a
-          // second message so the room group knows the prior numbers
-          // are void. Same dual-target dispatch as the original.
-          try {
-            fetch('/api/lark-notify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                type: 'stream_count_undone',
-                roomName: undoRoomName,
-                streamerName: undoStreamerName,
-                countedByName: undoCountedByName,
-              }),
-            }).catch(err => console.error('[lark-notify] stream_count_undone request failed:', err))
-          } catch (err) {
-            console.error('[lark-notify] failed to build stream_count_undone payload:', err)
-          }
+      // From here on a refresh must not send the messages below a second time.
+      clearPending(room)
+
+      refreshRecent()
+
+      const undo = async () => {
+        if (busy.current) return
+        busy.current = true
+        try {
+          const outcome = await withRoomLock(room, async () => {
+            if (loadPending(room)) return 'busy'
+            await undoCount(undoJob(job))
+          })
+          if (outcome === 'busy') addToast('Another count of this room is not finished yet. Press "Finish now" on it first.', 'error')
         } catch (err) {
           console.error('Undo failed:', err)
-          addToast('Undo failed — check console', 'error')
+          addToast('Undo did not work. Check the internet and try again.', 'error', { duration: 60000, action: { label: 'Try again', onClick: undo } })
+        } finally {
+          busy.current = false
+          setUnfinished(listPending())
         }
       }
 
       addToast(
-        ledgerRoom
+        ledger
           ? `Count submitted! ${totalSold} short vs book (not sales).`
           : `Count submitted! ${totalSold} items sold.`,
         'success',
-        streamCountId ? { action: { label: 'Undo', onClick: undo } } : undefined
+        { action: { label: 'Undo', onClick: undo } }
       )
 
       // Fire-and-forget Lark notification: brief to main group, detailed to
       // the room's group. Never block the UI on this; failures are logged but
       // never roll back the count.
       try {
-        const roomName = locations.find(l => l.id === form.location_id)?.name || 'Unknown room'
-        const streamerName = users.find(u => u.id === form.streamer_id)?.name || 'Unknown'
-        const countedByName = users.find(u => u.id === form.counted_by_id)?.name || 'Unknown'
+        const roomName = view.room || 'Unknown room'
+        const streamerName = view.streamer || 'Unknown'
+        const countedByName = view.counted_by || 'Unknown'
 
         const formatProductName = (p) => {
           if (!p) return 'Unknown product'
@@ -826,7 +1017,7 @@ export default function StreamCounts() {
             totalDiscrepancies,
             soldItems: soldForLark,
             discrepancyItems: discrepancyForLark,
-            note: countNotes.trim().slice(0, 1000) || undefined
+            note: view.note.slice(0, 1000) || undefined
           })
         }).catch(err => console.error('[lark-notify] stream_count request failed:', err))
       } catch (err) {
@@ -850,11 +1041,11 @@ export default function StreamCounts() {
       // writes a "running" row immediately so we can see the run started.
       // Fallback to fetch on older browsers (older Safari before iOS 13).
       try {
-        const locName = locations.find(l => l.id === form.location_id)?.name || ''
+        const locName = view.room || ''
         if (/TikTok\s*Packheads/i.test(locName)) {
           const url = '/api/auto-reconcile'
           const payload = JSON.stringify({
-            count_id: streamCount.id,
+            count_id: job.id,
             trigger: 'auto_after_count',
           })
           // fetch with keepalive, not sendBeacon: a beacon can't carry the
@@ -873,12 +1064,6 @@ export default function StreamCounts() {
       }
 
       setStep(3)
-    } catch (error) {
-      console.error('Error submitting count:', error)
-      addToast('Failed to submit count', 'error')
-    } finally {
-      setSubmitting(false)
-    }
   }
 
   const handleNewCount = () => {
@@ -890,8 +1075,7 @@ export default function StreamCounts() {
       count_time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
       count_date: new Date().toLocaleDateString('en-CA') // local YYYY-MM-DD
     })
-    setCounts({})
-    setCountNotes('')
+    setSheet(null)
     setReport(null)
     setShowNewStreamer(false)
     setShowNewCounter(false)
@@ -922,21 +1106,14 @@ export default function StreamCounts() {
     )
   }
 
-  // Blind-count progress / submit gate.
-  //   N (totalProducts)   = products in the selected room
-  //   M (countedProducts) = products whose count box passes isCounted()
-  //                         (trimmed, finite, >= 0 — an explicit 0 counts)
-  // Submit stays disabled until M === N so no product is left blank and then
-  // silently coerced to its expected quantity (which would hide a loss).
-  const totalProducts = inventory.length
-  const countedProducts = inventory.reduce(
-    (n, inv) => n + (isCounted(counts[inv.product_id]) ? 1 : 0), 0)
-  // (blank boxes are allowed — they record as 0 after a bilingual confirm; see
-  // handleSubmitCount. Submit is no longer gated on countedProducts.)
-
   return (
     <div className="fade-in">
-      <ToastContainer toasts={toasts} removeToast={removeToast} />
+      {/* While counting they go to the top and above the phone's full-screen sheet: at the bottom they would cover Submit.
+          (.toast is position:fixed at the bottom by itself, hence !static.) */}
+      {createPortal(
+        <ToastContainer toasts={toasts} removeToast={removeToast} place={step === 2 ? 'top-3 right-3 left-3 lg:left-auto lg:max-w-md z-[70] [&>.toast]:!static' : undefined} />,
+        document.body
+      )}
       
       {/* Header */}
       <div className="mb-6 flex justify-between items-start">
@@ -957,15 +1134,16 @@ export default function StreamCounts() {
             <li>Select <span className="text-vault-gold">Streamer</span> — <em className="text-gray-400 not-italic">the person who ran the PREVIOUS session (whose sales we're recording)</em></li>
             <li>Select <span className="text-vault-gold">Counted By</span> (you — the one doing the count right now)</li>
             <li>Click <span className="text-vault-gold">Start Count</span></li>
-            <li>Physically count <span className="text-vault-gold">every product</span> in the room and type the quantity you see</li>
-            <li>Sold out = enter <span className="text-vault-gold">0</span> or leave it blank</li>
-            <li>Click <span className="text-vault-gold">Submit Count</span> — it will list any blank boxes and ask you to confirm</li>
+            <li>Physically count <span className="text-vault-gold">every product</span> in the room and enter the quantity you see. Each one needs a number</li>
+            <li>None in the room = tap <span className="text-vault-gold">None left</span> on a phone, or type <span className="text-vault-gold">0</span> on a computer</li>
+            <li>Something in the room that is not on the list? Use <span className="text-vault-gold">Item not on the list</span></li>
+            <li>Click <span className="text-vault-gold">Submit count</span>. It may ask you to count a few products again — just enter what you see</li>
           </ol>
           <div className="mt-4 p-3 bg-vault-surface rounded border border-vault-border">
             <p className="font-medium text-white mb-2">This is a blind count:</p>
             <ul className="space-y-1">
               <li>You will <span className="text-white">not</span> see the system's expected numbers while counting — just enter what you physically count.</li>
-              <li>A <span className="text-vault-gold">blank</span> box is recorded as <span className="text-vault-gold">0 — sold out</span>. If the product is still on the shelf, you must count it.</li>
+              <li>Your numbers are saved on this device while you count. If the page closes, start the same room again within 12 hours and they come back.</li>
               <li>After you submit, the <span className="text-vault-gold">report</span> shows what sold and flags any discrepancies for the manager to review.</li>
             </ul>
           </div>
@@ -980,6 +1158,26 @@ export default function StreamCounts() {
           </button>
         </div>
       )}
+
+      {step !== 2 && unfinished.map(p => {
+        const open = p.rows.filter(r => r.state === 'todo').length
+        const recorded = p.stage === 'deduct' || p.stage === 'finish'
+        return (
+          <div key={p.location_id} data-unfinished className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4">
+            <div className="min-w-0 flex-1 text-sm text-amber-100">
+              <p className="font-semibold text-amber-300">{p.kind === 'undo' ? 'Undo' : 'Count'} not finished: {p.view.room}</p>
+              <p>{p.kind === 'undo'
+                ? `The count is being taken back. ${open} stock update${open === 1 ? '' : 's'} still to do.`
+                : recorded
+                ? `The count is saved. ${open} stock update${open === 1 ? '' : 's'} still to do.`
+                : 'The connection dropped while it was being saved.'}{' '}Press Finish now — nothing is counted twice.</p>
+            </div>
+            <button type="button" onClick={() => finishUnfinished(p.location_id)} disabled={submitting} className="btn btn-primary">
+              {submitting ? 'Finishing…' : 'Finish now'}
+            </button>
+          </div>
+        )
+      })}
 
       {/* Step 1: Select Room & People */}
       {step === 1 && (
@@ -1195,243 +1393,35 @@ export default function StreamCounts() {
         </div>
       )}
 
-      {/* Step 2: Count Sheet */}
-      {step === 2 && (
-        <div className="card">
-          <div className="mb-6 flex justify-between items-center">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-white">
-                {locations.find(l => l.id === form.location_id)?.name}
-              </h2>
-              <p className="text-sm text-gray-400">
-                {!ledgerRoom && <>Streamer: {users.find(u => u.id === form.streamer_id)?.name} • </>}
-                Counting: {users.find(u => u.id === form.counted_by_id)?.name} •
-                {form.count_date} @ {form.count_time}
-              </p>
-            </div>
-            <div className="text-right">
-              <p className="text-sm text-gray-400">{inventory.length} products</p>
-            </div>
-          </div>
-          
-          {/* Count-process note pinned above the sheet (Gary 2026-07-05: streamers panic when
-              they see 0s / items they don't have — say loudly that blank/0 is normal). */}
-          {/* Two short rules, not three paragraphs: on a phone the old banner
-              filled a whole screen before the first product row. */}
-          <div className="mb-4 p-3 rounded border border-amber-500/40 bg-amber-500/10 text-sm text-amber-200">
-            <p>
-              <span className="font-semibold text-amber-300">Not in your room? Leave it blank or type 0 — that's normal.</span>
-              {' '}Count what you physically see.
-            </p>
-            <p className="mt-1 text-amber-200/80">
-              Grouped by family — finish one family, then the next. 🆕 = recently restocked/sold.
-            </p>
-          </div>
-
-          {inventory.length === 0 ? (
-            <div className="text-center py-12">
-              <Package className="mx-auto text-gray-600 mb-4" size={48} />
-              <p className="text-gray-400">No inventory in this room</p>
-              <button onClick={handleNewCount} className="btn btn-secondary mt-4">
-                Select Different Room
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <table>
-                  <thead>
-                    <tr>
-                      <th className="hidden sm:table-cell w-12 text-center" aria-label="Image">📷</th>
-                      <th>Product</th>
-                      {/* On phones the type moves under the product name so the
-                          table fits 390px with NO horizontal scroll. With a 4th
-                          column the sheet was wider than the screen; tapping an
-                          input auto-scrolled the container right and the counter
-                          typed numbers with the product names OFF-SCREEN. */}
-                      <th className="hidden sm:table-cell">Product Type</th>
-                      <th className="text-right w-24 sm:w-32">Count</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(() => { const catCounts = {}; inventory.forEach(x => { catCounts[x._cat] = (catCounts[x._cat] || 0) + 1 }); return inventory.map((inv, idx) => {
-                      // Blind count: no expected / diff is computed or rendered
-                      // here so the streamer cannot see or derive the system's
-                      // quantity. The only editable value is their own count.
-                      // (_fresh/_value drive ROW ORDER + the NEW badge only.)
-                      const launchName = extractLaunchName(inv.product?.name, inv.product?.category)
-                      const prev = inventory[idx - 1]
-                      // Section header per product family (Gary 8/21). The
-                      // fresh/older split used to be the section break; it
-                      // survives as the 🆕 chip on individual rows so the
-                      // list has ONE level of grouping, not two.
-                      const groupBreak = idx === 0 || prev?._cat !== inv._cat
-
-                      return (
-                        <React.Fragment key={inv.id}>
-                          {groupBreak && (
-                            <tr className="bg-vault-surface/80 border-t border-vault-gold/30">
-                              <td colSpan={4} className="py-2 text-sm font-bold tracking-wide text-vault-gold">
-                                {categoryLabel(inv._cat)}
-                                <span className="ml-2 text-xs font-normal text-gray-400">{catCounts[inv._cat]} products — finish this family, then the next</span>
-                              </td>
-                            </tr>
-                          )}
-                          <tr>
-                            {/* Display-only thumbnail so counters can identify the
-                                box by sight. Does NOT touch the blind-count logic. */}
-                            <td className="hidden sm:table-cell w-12"><ProductThumb productId={inv.product_id} /></td>
-                            <td className="font-medium text-white">
-                              <span className="inline-flex items-center gap-2">
-                                {/* On phones the family header row already names the
-                                    brand — the per-row chip was ~120px of duplication
-                                    that kept the sheet from fitting the screen. */}
-                                <span className="hidden sm:inline-flex"><BrandChip brand={inv.product?.brand} /></span>
-                                {/* A case is the one row where getting the unit
-                                    wrong costs 12x, so the marker goes FIRST —
-                                    ahead of the name, the same reasoning that
-                                    put the form word at the front of the SKU
-                                    names on 09-02. Rendered from the product,
-                                    not from a string the reader has to parse. */}
-                                {inv._isCase && (
-                                  <span className="shrink-0 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-red-300 ring-1 ring-red-500/40" title={inv._caseHint}>
-                                    CASE
-                                  </span>
-                                )}
-                                <span>{launchName}<LangChip lang={inv.product?.language} /></span>
-                                {inv._fresh && (
-                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-400" title="Recently restocked / sold">🆕</span>
-                                )}
-                              </span>
-                              {/* phone layout: type rides under the name */}
-                              <span className={`block text-xs sm:hidden ${inv._isCase ? 'text-red-300' : 'text-gray-500'}`}>{inv._unitLabel}</span>
-                              {/* The instruction belongs where the mistake gets
-                                  made. It says nothing about how many we expect
-                                  — packs_per_box is a product attribute, so the
-                                  blind count is untouched. */}
-                              {inv._caseHint && (
-                                <span className="block text-[11px] font-semibold text-red-300">⚠ {inv._caseHint}</span>
-                              )}
-                              {/* A pack row the book says is empty, pulled onto the
-                                  sheet because its box is here. Without the reason
-                                  it just looks like clutter and gets skipped — and
-                                  the whole point is that loose packs stop being
-                                  written on the box line. Still blind: it shows the
-                                  relationship, never a quantity. */}
-                              {inv.sibling_of && (
-                                <span className="block text-[11px] font-semibold text-amber-300">
-                                  ↳ loose packs from {inv.sibling_of} — count them here, not on the box line
-                                </span>
-                              )}
-                              {inv.pinned_pack && !inv.sibling_of && (
-                                <span className="block text-[11px] font-semibold text-amber-300">
-                                  ↳ loose packs — count every loose pack of this kind in the room here, not in the notes
-                                </span>
-                              )}
-                              {inv.carried_surplus && !inv.sibling_of && !inv.pinned_pack && (
-                                <span className="block text-[11px] font-semibold text-amber-300">
-                                  ↳ a recent count found these in this room — include them in your count (0 if gone)
-                                </span>
-                              )}
-                            </td>
-                            <td className={`hidden sm:table-cell ${inv._isCase ? 'font-semibold text-red-300' : 'text-gray-400'}`}>{inv._unitLabel}</td>
-                            <td className="text-right">
-                              <input
-                                type="number"
-                                min="0"
-                                inputMode="numeric"
-                                enterKeyHint="next"
-                                data-count-idx={idx}
-                                value={counts[inv.product_id] ?? ''}
-                                onChange={(e) => handleCountChange(inv.product_id, e.target.value)}
-                                // Enter walks to the next row so a counter can
-                                // type-next-type-next down a shelf without
-                                // re-aiming their thumb after every product.
-                                onKeyDown={(e) => {
-                                  if (e.key !== 'Enter') return
-                                  e.preventDefault()
-                                  const next = document.querySelector(`input[data-count-idx="${idx + 1}"]`)
-                                  if (next) {
-                                    next.focus()
-                                    next.scrollIntoView({ block: 'center', behavior: 'smooth' })
-                                  } else {
-                                    e.target.blur()
-                                  }
-                                }}
-                                // A mouse wheel over a focused number input
-                                // increments it — scrolling the page could
-                                // silently corrupt a typed count.
-                                onWheel={(e) => e.target.blur()}
-                                // Deliberately NO "0" placeholder: a grey 0 in
-                                // an untouched box reads like a typed 0, and
-                                // blank-vs-zero is exactly the distinction the
-                                // submit confirm needs the counter to make.
-                                className="w-16 sm:w-24 text-right"
-                              />
-                            </td>
-                          </tr>
-                        </React.Fragment>
-                      )
-                    }) })()}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Extra items / Notes (optional) — free text for anomalies,
-                  especially products physically in the room that are NOT on
-                  this count list. One item per line; stored for later LLM
-                  processing. Purely optional — never blocks a submit. */}
-              <div className="mt-6">
-                <label htmlFor="count-notes" className="block text-sm font-medium text-gray-300 mb-2">
-                  Extra items / Notes (optional)
-                </label>
-                <textarea
-                  id="count-notes"
-                  rows={4}
-                  maxLength={1000}
-                  value={countNotes}
-                  onChange={(e) => setCountNotes(e.target.value)}
-                  placeholder={"XXX product in the room but NOT on this list\nOne item per line\ne.g. 1 box Gem Vol.5 not on list · damaged box"}
-                />
-              </div>
-
-              {/* Summary — blind count shows ONLY progress, never sold /
-                  discrepancy totals (those are computed against expected and
-                  would leak the system numbers we're hiding). */}
-              <div className="mt-6 pt-6 border-t border-vault-border">
-                <div className="flex justify-between items-center">
-                  <div>
-                    <p className="text-sm text-gray-400">Progress</p>
-                    <p className="font-display text-xl font-bold text-white">
-                      Counted: {countedProducts} / {totalProducts} products
-                    </p>
-                    {countedProducts < totalProducts && (
-                      <p className="text-xs text-amber-400 mt-1">
-                        blank boxes will be recorded as 0 (sold out)
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    onClick={handleSubmitCount}
-                    className="btn btn-primary"
-                    disabled={submitting}
-                  >
-                    {submitting ? (
-                      <div className="spinner w-5 h-5 border-2"></div>
-                    ) : (
-                      <>
-                        <Save size={20} />
-                        Submit Count
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
+      {/* Step 2: Count Sheet — src/components/count/CountSheet.jsx. It gets no book quantity on screen: the count is blind. */}
+      {step === 2 && sheet && (inventory.length === 0 ? (
+        <div className="card text-center py-12">
+          <Package className="mx-auto text-gray-600 mb-4" size={48} />
+          <p className="text-gray-400">No inventory in this room</p>
+          <button onClick={handleNewCount} className="btn btn-secondary mt-4">
+            Select Different Room
+          </button>
         </div>
-      )}
+      ) : (
+        <CountSheet
+          key={sheet.key}
+          rows={inventory}
+          images={images}
+          room={(locations.find(l => l.id === form.location_id)?.name || '').replace('Stream Room - ', '')}
+          subtitle={`${ledgerRoom ? '' : `Streamer: ${users.find(u => u.id === form.streamer_id)?.name} • `}Counting: ${users.find(u => u.id === form.counted_by_id)?.name} • ${form.count_date} @ ${form.count_time}`}
+          initial={sheet.draft}
+          restored={sheet.restored}
+          notesMax={notesMax}
+          submitting={submitting}
+          recheckIds={recheckIds}
+          loadCatalog={loadCatalog}
+          onDraft={keepDraft}
+          onSubmit={handleSubmitCount}
+          onLeave={() => setStep(1)}
+          onStartOver={startOver}
+          say={addToast}
+        />
+      ))}
 
       {/* Step 3: Report */}
       {step === 3 && report && (
@@ -1608,6 +1598,25 @@ export default function StreamCounts() {
               </div>
             )}
             
+            {/* Stock somebody else changed while this count was being written: not touched. Only shown when there are any. */}
+            {report.stuck_items?.length > 0 && (
+              <div className="mb-6 rounded-lg border border-red-400/40 bg-red-400/10 p-4 text-sm text-red-100" data-stuck>
+                <h3 className="font-display text-lg font-semibold text-red-300 mb-2">Stock not settled — show this to a manager</h3>
+                <ul className="space-y-1">
+                  {report.stuck_items.map(i => (
+                    <li key={i.product_id}>
+                      <b>{i.product?.name}</b> — sold {i.qty}, but the stock was {i.why === 'newer'
+                        ? 'already settled by a newer count. Nothing to do.'
+                        : i.why === 'missing' ? 'no longer listed in this room.'
+                          : i.why === 'refused' ? 'not changed: the database refused it.'
+                            : `changed by somebody else at the same time: ${i.before} before this count, ${i.now} now. Check whether these were taken off.`}
+                    </li>
+                  ))}
+                </ul>
+                {report.stuck_cut > 0 && <p className="mt-2 font-semibold">The notes were full: {report.stuck_cut} of these are only listed here. Write them down.</p>}
+              </div>
+            )}
+
             {/* No Changes */}
             {report.sold_items.length === 0 && report.discrepancy_items.length === 0 && (
               <div className="text-center py-6">

@@ -92,3 +92,19 @@ export function countUnitHint(product) {
     ? `Count SEALED CARTONS, not the ${boxes} boxes inside`
     : 'Count SEALED CARTONS, not the boxes inside'
 }
+
+/**
+ * The one big word on the count card: CASE, TIN, PACK, BOX or SET. It answers "what is ONE of these?", not "what product
+ * is this" (the exact type is printed underneath it). CASE is asked first, for the reason at the top of this file: its
+ * category says "Booster Box". Categories we do not recognise say SET — one sealed item, whatever is inside.
+ */
+export function countUnitWord(product) {
+  if (isCaseProduct(product)) return 'CASE'
+  const name = String(product?.name || '').toLowerCase()
+  const cat = String(product?.category || '').toLowerCase()
+  if (/\btins?\b/.test(cat) || /\btins?$/.test(name) || /^tin set\b/.test(name)) return 'TIN'
+  if (/packs? set\b/.test(cat) || /packs? set\b/.test(name)) return 'SET'
+  if (/\bpack$/.test(cat) || product?.type === 'Pack') return 'PACK'
+  if (/\bbox$|^etb$|\bbundle$|\bchest$/.test(cat) || / display\b/.test(name)) return 'BOX'
+  return 'SET'
+}

@@ -75,9 +75,9 @@ export default function Toast({ message, type = 'success', onClose, duration, ac
 }
 
 // Toast container to manage multiple toasts
-export function ToastContainer({ toasts, removeToast }) {
+export function ToastContainer({ toasts, removeToast, place = 'bottom-4 right-4 z-50' }) {
   return (
-    <div className="fixed bottom-4 right-4 space-y-2 z-50">
+    <div className={`fixed space-y-2 ${place}`}>
       {toasts.map((toast) => (
         <Toast
           key={toast.id}

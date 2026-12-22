@@ -1329,6 +1329,127 @@ export const fetchStreamCounts = async (locationId = null, dateFrom = null, date
   return data || []
 }
 
+// The count page only shows the last ten and only needs who-counted-where for the eBay roster, so it does not load the
+// whole history any more (fetchStreamCounts above stays as it is for Stream Sessions).
+export const fetchRecentStreamCounts = async (limit = 10) => {
+  const { data, error } = await supabase
+    .from('stream_counts')
+    .select(`
+      *,
+      location:locations(name),
+      streamer:users!stream_counts_streamer_id_fkey(name),
+      counted_by:users!stream_counts_counted_by_id_fkey(name)
+    `)
+    .or('deleted.is.null,deleted.eq.false')
+    .order('count_time', { ascending: false })
+    .limit(limit)
+  if (error) throw error
+  return data || []
+}
+
+export const fetchCountRoster = async (sinceIso) => {
+  const { data, error } = await supabase
+    .from('stream_counts')
+    .select('location_id, streamer_id, counted_by_id, count_time')
+    .or('deleted.is.null,deleted.eq.false')
+    .gte('count_time', sinceIso)
+    .order('count_time', { ascending: false })
+  if (error) throw error
+  return data || []
+}
+
+// ---- Submitting a count so that a retry can never deduct twice (src/lib/countSubmit.js drives these) ----
+// Every one of them throws when the answer is not known. updateInventory above ignores a failed read and then inserts a
+// row, which is exactly what a retry must not do.
+
+export const fetchStreamCountHead = async (id) => {
+  const { data, error } = await supabase
+    .from('stream_counts')
+    .select('id, deleted, created_at, notes')
+    .eq('id', id)
+    .maybeSingle()
+  if (error) throw error
+  return data
+}
+
+export const patchStreamCount = async (id, patch) => {
+  const { data, error } = await supabase.from('stream_counts').update(patch).eq('id', id).select('id')
+  if (error) throw error
+  if (!data?.length) throw new Error('stream count not found: ' + id)
+}
+
+export const fetchCountedItems = async (id) => {
+  const { data, error } = await supabase.from('stream_count_items').select('id, product_id, actual_qty').eq('stream_count_id', id)
+  if (error) throw error
+  return data || []
+}
+
+// Set of product_ids that counts filed after this one have measured. A header without items has measured nothing.
+export const fetchMeasuredSince = async (locationId, createdAt, id) => {
+  const { data: heads, error } = await supabase
+    .from('stream_counts')
+    .select('id')
+    .eq('location_id', locationId)
+    .or('deleted.is.null,deleted.eq.false')
+    .gt('created_at', createdAt)
+    .neq('id', id)
+    .limit(50)
+  if (error) throw error
+  const out = new Set()
+  for (const h of heads || []) {
+    const { data, error: itemsError } = await supabase.from('stream_count_items').select('product_id').eq('stream_count_id', h.id)
+    if (itemsError) throw itemsError
+    for (const i of data || []) out.add(i.product_id)
+  }
+  return out
+}
+
+// product_id -> { id, quantity, at } for this room, read in one go. A product with no row is simply missing from the Map.
+export const fetchRoomQuantities = async (locationId, productIds) => {
+  const out = new Map()
+  for (let i = 0; i < productIds.length; i += 80) {
+    const { data, error } = await supabase
+      .from('inventory')
+      .select('id, product_id, quantity, last_updated')
+      .eq('location_id', locationId)
+      .in('product_id', productIds.slice(i, i + 80))
+    if (error) throw error
+    for (const r of data || []) out.set(r.product_id, { id: r.id, quantity: Number(r.quantity) || 0, at: r.last_updated ?? null })
+  }
+  return out
+}
+
+// Write the new quantity only if the row is still exactly as we read it: inv = its id, before = the quantity, at =
+// last_updated. True = written, false = somebody changed it. `stamp` becomes last_updated, which is how a write whose
+// answer was lost is recognised afterwards.
+export const setQuantityIfUnchanged = async ({ inv, before, at, stamp }, after) => {
+  let write = supabase
+    .from('inventory')
+    .update({ quantity: after, last_updated: stamp })
+    .eq('id', inv)
+    .eq('quantity', before)
+  write = at === null ? write.is('last_updated', null) : write.eq('last_updated', at)
+  const { data, error } = await write.select('id')
+  if (error) throw error
+  return (data || []).length > 0
+}
+
+// Every active product, for "Item not on the list". Paged: the catalog is past PostgREST's 1,000-row page.
+export const fetchCountCatalog = async () => {
+  const out = []
+  for (;;) {
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, name, brand, language, category, barcode, short_code, aliases')
+      .eq('active', true)
+      .order('id')
+      .range(out.length, out.length + 999)
+    if (error) throw error
+    out.push(...(data || []))
+    if ((data || []).length < 1000) return out
+  }
+}
+
 export const fetchStreamCountItems = async (streamCountId) => {
   const { data, error } = await supabase
     .from('stream_count_items')
@@ -1527,7 +1648,28 @@ export const touchInventoryLastUpdated = async (productId, locationId) => {
   if (error) throw error
 }
 
-export const fetchInventoryForRoom = async (locationId) => {
+// openSurplus: the caller may pass its own fetchOpenSurplus(locationId) promise, so the sheet and the page share one read.
+export const fetchInventoryForRoom = async (locationId, openSurplus = null) => {
+  // The reads below used to wait for each other. They are all started here; the MERGE underneath still runs in the same
+  // order (surplus, then siblings, then pinned), because each step looks at the rows the one before it added. Each read
+  // keeps its own error, so one that fails still leaves the sheet as it was instead of blocking the count.
+  const settle = (p) => Promise.resolve(p).then(value => ({ value }), error => ({ error }))
+  const PACK_COLUMNS = 'id, name, brand, language, type, variant, category, packs_per_box, active'
+  const openRead = settle(openSurplus || fetchOpenSurplus(locationId))
+  const packRead = settle(supabase.from('products').select(PACK_COLUMNS).eq('type', 'Pack'))
+  const pinnedRead = settle((async () => {
+    const { data: loc } = await supabase.from('locations').select('name').eq('id', locationId).maybeSingle()
+    const ids = pinnedPackIds(loc?.name, [])
+    if (!ids.length) return { name: loc?.name, products: [] }
+    const { data } = await supabase.from('products').select(PACK_COLUMNS).in('id', ids)
+    return { name: loc?.name, products: data || [] }
+  })())
+  const take = async (read) => {
+    const r = await read
+    if (r.error) throw r.error
+    return r.value
+  }
+
   // Zero rows STAY on the count sheet for 48h after their last write (Gary
   // 2026-08-21 "假设api不对的情况下…还是应该留着 48小时内没有补货一直保持0
   // 可以挪出"). A wrong count that zeroes a line used to drop it off the very
@@ -1566,7 +1708,7 @@ export const fetchInventoryForRoom = async (locationId) => {
   // or Box Break books the goods. Book stays 0 here, so these rows can record a surplus but never a sale. Added before
   // the sibling pass so a carried breakable box still brings its loose-pack row.
   try {
-    const open = await fetchOpenSurplus(locationId)
+    const open = await take(openRead)
     const present = new Set(rows.map(r => r.product_id))
     for (const o of open) {
       if (present.has(o.product_id) || !o.product || o.product.active === false) continue
@@ -1598,10 +1740,7 @@ export const fetchInventoryForRoom = async (locationId) => {
   try {
     const boxes = rows.filter(r => isBreakableBox(r.product))
     if (boxes.length) {
-      const { data: packProducts } = await supabase
-        .from('products')
-        .select('id, name, brand, language, type, variant, category, packs_per_box, active')
-        .eq('type', 'Pack')
+      const { data: packProducts } = await take(packRead)
       const extra = packSiblingRows(rows, packProducts || [], (sib, from) => ({
         id: `sibling:${sib.id}`,          // not a real inventory row id
         product_id: sib.id,
@@ -1622,15 +1761,11 @@ export const fetchInventoryForRoom = async (locationId) => {
   // Loose-pack SKUs a room always counts (PINNED_PACKS_BY_ROOM, F124 2026-10-02 — Rockets' RTYH packs lived in the notes
   // because no pack row ever reached its sheet). Same fail-open rule as the siblings: a lookup error leaves the sheet as is.
   try {
-    const { data: loc } = await supabase.from('locations').select('name').eq('id', locationId).maybeSingle()
-    const pinned = pinnedPackIds(loc?.name, rows)
-    if (pinned.length) {
-      const { data: prods } = await supabase
-        .from('products')
-        .select('id, name, brand, language, type, variant, category, packs_per_box, active')
-        .in('id', pinned)
-      for (const p of prods || []) {
-        if (p.active === false) continue
+    const { name, products: prods } = await take(pinnedRead)
+    const pinned = new Set(pinnedPackIds(name, rows))
+    if (pinned.size) {
+      for (const p of prods) {
+        if (!pinned.has(p.id) || p.active === false) continue
         rows.push({
           id: `pinned:${p.id}`,            // not a real inventory row id
           product_id: p.id,
