@@ -89,12 +89,12 @@ export const clearDraft = (locationId, counterId, countId = null) => {
   if (!countId || read(key)?.count_id === countId) remove(key)
 }
 
-// The old id now belongs to a removed count. Returns the new one.
+// The old id now belongs to a removed count. Returns the new one. A new rev as well: other tabs still have the old id.
 export const renewDraftId = (locationId, counterId) => {
   const id = newCountId()
   const key = draftKey(locationId, counterId)
   const raw = read(key)
-  if (raw) write(key, { ...raw, count_id: id })
+  if (raw) write(key, { ...raw, count_id: id, rev: newCountId() })
   return id
 }
 

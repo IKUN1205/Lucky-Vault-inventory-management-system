@@ -485,9 +485,10 @@ export default function StreamCounts() {
   // write over that nor submit without it: it shows what the other one left, or stops if the count is being submitted
   // there, or has been.
   const followOther = (counterId) => {
-    const sending = loadPending(form.location_id)?.id === countId.current
-    if (!sending && storedRev(form.location_id, counterId) === draftRev.current) return false
     const there = storedDraft(form.location_id, counterId)
+    const job = loadPending(form.location_id)?.id
+    const sending = Boolean(job) && (job === countId.current || job === there?.count_id)
+    if (!sending && storedRev(form.location_id, counterId) === draftRev.current) return false
     if (sending || !there) {
       sheetKey.current = null
       setUnfinished(listPending())
@@ -764,7 +765,10 @@ export default function StreamCounts() {
           clearPending(room)
           if (saved) clearDraft(room, counter, job.id)
           // That id now belongs to a removed count, so the next try needs another one.
-          if (newId) countId.current = renewDraftId(room, counter)
+          if (newId) {
+            countId.current = renewDraftId(room, counter)
+            draftRev.current = storedRev(room, counter)
+          }
         },
         // Best-effort: a failed stamp only means the row ages out on the old
         // clock — never block the count over it.

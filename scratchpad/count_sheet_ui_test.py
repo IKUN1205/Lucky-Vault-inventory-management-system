@@ -381,6 +381,20 @@ with sync_playwright() as pw:
         plan(700); s.p = one; go(s).click(); one.wait_for_timeout(300); two.locator(f'[data-count="{ids[0]}"]').focus(); two.keyboard.type('9'); two.get_by_text('What you just typed is not in it').wait_for()
         check('a correction while the other tab submits is refused out loud', two.locator('[data-sheet]').count() == 0 and len(had) == len(ids)); done(s); plan()
         check('the count is filed as it was submitted, once', len(counts()) == 1 and not applied(PACK, b, less(b))); s.close()
+        # The item rows fail, the count is taken back, and the first tab tries again with a new id.
+        for what in ('only the cursor moves', 'a correction'):
+            ctl('reset', {}); s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; SHEET = set(fill_desk(s, less(b))); s.page(); two = s.p; s.start(PACK); ids = order(s)
+            plan(0, {'method': 'POST', 'table': 'stream_count_items', 'mode': 'error', 'times': 1}); s.p = one; go(s).click(); one.get_by_text('Not saved').wait_for(); taken = [c for c in counts() if c['deleted']]
+            plan(700); go(s).click(); one.wait_for_timeout(300); two.locator(f'[data-count="{ids[1]}"]').focus()
+            if what != 'only the cursor moves': two.keyboard.type('9')
+            two.get_by_text('What you just typed is not in it').wait_for(); done(s); plan(); left = [c for c in counts() if not c['deleted']]
+            check(f'second try, {what} in the other tab: it closes, and there is one count', len(taken) == 1 and len(left) == 1 and two.locator('[data-sheet]').count() == 0 and not applied(PACK, b, less(b)), (len(taken), len(left))); s.close()
+        # And when the other tab only looks after the first try has failed.
+        ctl('reset', {}); s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; SHEET = set(fill_desk(s, less(b))); s.page(); two = s.p; s.start(PACK); ids = order(s)
+        plan(0, {'method': 'POST', 'table': 'stream_count_items', 'mode': 'error', 'times': 1}); s.p = one; go(s).click(); one.get_by_text('Not saved').wait_for(); plan()
+        s.p = two; two.locator(f'[data-count="{ids[1]}"]').focus(); two.get_by_text('changed in another tab').wait_for(); two.wait_for_timeout(100); go(s).click(); done(s)
+        s.p = one; one.locator(f'[data-count="{ids[2]}"]').focus(); one.get_by_text('already submitted from another tab').wait_for()
+        check('the other tab goes on with the same count, the first one stops', len([c for c in counts() if not c['deleted']]) == 1 and not applied(PACK, b, less(b))); s.close()
         # Corrected in the second tab while the first one is asking about the stale room.
         ctl('reset', {}); [ctl('patch', {'table': 'stream_counts', 'id': c['id'], 'set': {'count_time': '2026-01-01T00:00:00+00:00'}}) for c in START['stream_counts'] if c['location_id'] == room_id(PACK)]
         s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); one = s.p; fill_desk(s, less(b)); s.page(); two = s.p; s.start(PACK); ids = order(s)

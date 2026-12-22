@@ -463,6 +463,10 @@ console.log('draft')
     [saveDraft('L', { ...emptyDraft('u1', list), counts: { more: '8' } }), loadDraft('L', 'u1', list)], [false, null])
   eq('a failed save says so and keeps the last good record', [savePending({ id: 'y', location_id: 'L' }), loadPending('L').id], [false, 'x'])
   localStorage.setItem = (k, v) => mem.set(k, v)
+  {
+    const before = saveDraft('N', { ...emptyDraft('u1', list), counts: { more: '7' } }); const id = renewDraftId('N', 'u1'); const now = storedDraft('N', 'u1')
+    eq('a new id is news to the other tabs', [now.count_id === id, now.rev !== before, now.rev === storedRev('N', 'u1')], [true, true, true])
+  }
   // Two tabs of one browser, same person: the id is shared from the start, and every save can be told from the last one.
   const r1 = saveDraft('M', emptyDraft('u1', list)); const seen = storedDraft('M', 'u1')
   eq('an empty sheet already has its id on record', [loadDraft('M', 'u1', list), seen.rev === r1, /-/.test(seen.count_id)], [null, true, true])
