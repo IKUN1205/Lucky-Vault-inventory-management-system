@@ -4,7 +4,7 @@ import { runCount, runUndo, undoJob, newRow, needsCheck, sameMoment, CountNotSav
 import {
   rowsToRecheck, composeNotes, offListLine, catalogName, isFilled, countValue, matches, searchText,
   leftLine, withLeftLines, LEFT_RESERVE, scanGuard, stillStands,
-  loadDraft, saveDraft, storedCountId, draftTab, clearDraft, renewDraftId, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
+  loadDraft, saveDraft, storedCountId, draftTab, claimDraft, clearDraft, renewDraftId, savePending, loadPending, emptyDraft, newCountId, DRAFT_MAX_AGE_MS
 } from '../src/lib/countDraft.js'
 import { countUnitWord } from '../src/lib/caseUnit.js'
 
@@ -467,6 +467,15 @@ console.log('draft')
   const e = emptyDraft('u1', list); saveDraft('M', { ...e, tab: 't1' })
   eq('an empty sheet already has its id and its tab on record', [loadDraft('M', 'u1', list), storedCountId('M', 'u1') === e.count_id, draftTab('M', 'u1')], [null, true, 't1'])
   const id = renewDraftId('M', 'u1'); eq('a new id leaves it with the same tab', [storedCountId('M', 'u1') === id, id !== e.count_id, draftTab('M', 'u1')], [true, true, 't1'])
+  {
+    // Opened by another tab while one product cannot be looked up: the sheet shows less, what is stored stays whole.
+    saveDraft('P', { ...emptyDraft('u1', was), counts: { more: '7', gone: '0' }, tab: 't1' }); const less = loadDraft('P', 'u1', list)
+    const took = claimDraft('P', 'u1', 't2'); const again = loadDraft('P', 'u1', was)
+    eq('taken over: only the tab changes', [took, draftTab('P', 'u1'), less.counts, again.counts], [true, 't2', { more: '7' }, { more: '7', gone: '0' }])
+    localStorage.setItem = () => { throw new Error('full') }
+    eq('no room to take it over: said, and nothing is lost', [claimDraft('P', 'u1', 't3'), draftTab('P', 'u1'), loadDraft('P', 'u1', was).counts], [false, 't2', { more: '7', gone: '0' }])
+    localStorage.setItem = (k, v) => mem.set(k, v)
+  }
   eq('yesterday: no id to go on with', storedCountId('M', 'u1', Date.now() + DRAFT_MAX_AGE_MS + 1000), null)
   eq('gone: nobody has it', [(clearDraft('M', 'u1'), draftTab('M', 'u1')), storedCountId('M', 'u1')], [null, null])
   ok('id looks like a uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(newCountId()))

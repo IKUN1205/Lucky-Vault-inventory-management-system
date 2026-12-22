@@ -30,7 +30,7 @@ import { categoryOf, categoryRank } from '../lib/countCategories'
 import { isCaseProduct, countUnitLabel, countUnitHint, countUnitWord } from '../lib/caseUnit.js'
 import useCountImages from '../lib/useCountImages'
 import {
-  newCountId, emptyDraft, loadDraft, saveDraft, storedCountId, draftTab, clearDraft,
+  newCountId, emptyDraft, loadDraft, saveDraft, storedCountId, draftTab, claimDraft, clearDraft,
   renewDraftId, savePending, loadPending, clearPending, listPending,
   blanksOf, countValue, rowsToRecheck, composeNotes, leftLine, withLeftLines, LEFT_RESERVE, stillStands
 } from '../lib/countDraft'
@@ -151,6 +151,8 @@ const loadCatalog = () => {
   catalogPromise ||= fetchCountCatalog().catch(err => { catalogPromise = null; throw err })
   return catalogPromise
 }
+
+const NO_STORAGE = 'This browser cannot store anything more, so nothing was opened or submitted. Close other tabs of this site or free some space, then try again.'
 
 // Two tabs of one browser are kept apart by Web Locks, which every browser has had since March 2022. In an older one a count
 // is not started at all (handleStartCount): anything home-made can run out while a phone sleeps, in the middle of a write.
@@ -458,21 +460,27 @@ export default function StreamCounts() {
       return null
     }
     const saved = loadDraft(who.location_id, who.counted_by_id, rows)
-    const draft = saved || emptyDraft(who.counted_by_id, rows, storedCountId(who.location_id, who.counted_by_id) || undefined)
+    const there = storedCountId(who.location_id, who.counted_by_id)
+    const draft = saved || emptyDraft(who.counted_by_id, rows, there || undefined)
+    // Opening a sheet takes the draft over from any other tab. A new one is stored at once, also while it is empty.
+    const key = newCountId()
+    if (there && !claimDraft(who.location_id, who.counted_by_id, key)) {
+      addToast(NO_STORAGE, 'error', { duration: 15000 })
+      return null
+    }
+    if (!there) kept.current = saveDraft(who.location_id, { ...draft, tab: key })
     // The form decides which room and which people the count is filed under. It could be changed while the room was
     // loading, so put back what this sheet was opened for.
     setForm(f => ({ ...f, ...who }))
-    showSheet(who.location_id, draft, Boolean(saved))
+    toasts.forEach(x => { if (!x.action) removeToast(x.id) })   // what kept it from opening is over; on a phone it covers the header
+    showSheet(key, draft, Boolean(saved))
     setStep(2)
     return draft
   }
 
-  // Opening a sheet takes the draft over from any other tab, so it is stored at once, also while it is empty.
-  const showSheet = (locationId, draft, restored) => {
-    const key = newCountId()
+  const showSheet = (key, draft, restored) => {
     countId.current = draft.count_id
     sheetKey.current = key
-    kept.current = saveDraft(locationId, { ...draft, tab: key })
     setSheet({ key, draft, restored })
   }
 
@@ -489,7 +497,11 @@ export default function StreamCounts() {
   }
 
   const startOver = () => {
-    if (stillMine(form.counted_by_id, sheetKey.current)) showSheet(form.location_id, emptyDraft(form.counted_by_id, inventory), false)
+    if (!stillMine(form.counted_by_id, sheetKey.current)) return
+    const key = newCountId()
+    const draft = emptyDraft(form.counted_by_id, inventory)
+    kept.current = saveDraft(form.location_id, { ...draft, tab: key })
+    showSheet(key, draft, false)
   }
 
   // The notes column also carries the SOLD_MEASURE marker. How long that gets is only known at submit, and it depends on
@@ -732,7 +744,6 @@ export default function StreamCounts() {
     readQuantities: (ids) => fetchRoomQuantities(room, ids),
     writeIfUnchanged: setQuantityIfUnchanged
   })
-  const NO_STORAGE = 'This browser cannot store anything more, so nothing was submitted. Close other tabs of this site or free some space, then try again.'
 
   const writeAndReport = async (job, resume, changed) => {
     const room = job.location_id
@@ -1125,10 +1136,10 @@ export default function StreamCounts() {
 
   return (
     <div className="fade-in">
-      {/* While counting they go to the top and above the phone's full-screen sheet: at the bottom they would cover Submit.
+      {/* At the top, and above the phone's full-screen sheet: at the bottom they would cover Start Count and Submit.
           (.toast is position:fixed at the bottom by itself, hence !static.) */}
       {createPortal(
-        <ToastContainer toasts={toasts} removeToast={removeToast} place={step === 2 ? 'top-3 right-3 left-3 lg:left-auto lg:max-w-md z-[70] [&>.toast]:!static' : undefined} />,
+        <ToastContainer toasts={toasts} removeToast={removeToast} place="top-3 right-3 left-3 lg:left-auto lg:max-w-md z-[70] [&>.toast]:!static" />,
         document.body
       )}
       

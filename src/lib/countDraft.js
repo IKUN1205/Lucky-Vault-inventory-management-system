@@ -76,6 +76,12 @@ const usable = (locationId, counterId, now) => {
 }
 // The id the stored draft will be saved under, also when nothing has been counted yet; or null.
 export const storedCountId = (locationId, counterId, now = Date.now()) => usable(locationId, counterId, now)?.count_id ?? null
+// Hands the stored draft to another tab and touches nothing else in it: what a sheet shows can be less than what was typed
+// (a product that could not be looked up this time). False = it could not be stored; then everything is as it was.
+export const claimDraft = (locationId, counterId, tab) => {
+  const key = draftKey(locationId, counterId)
+  return write(key, { ...read(key), tab })
+}
 // countId: only if the draft is still the one that was saved under this id.
 export const clearDraft = (locationId, counterId, countId = null) => {
   const key = draftKey(locationId, counterId)

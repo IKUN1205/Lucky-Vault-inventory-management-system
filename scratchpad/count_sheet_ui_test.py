@@ -473,6 +473,12 @@ with sync_playwright() as pw:
         p.evaluate('fix()'); p.locator('[data-key="6"]').tap(); p.wait_for_timeout(150); check('stored again: the line goes away', p.locator('[role=alert]').count() == 0)
         p.reload(); s.start(PACK, goto=False); p.get_by_role('button', name='Full list').tap(); check('and everything is there', p.eval_on_selector_all('input[data-count]', 'e=>e.map(x=>x.value).filter(Boolean)') == ['4', '56']); s.close()
 
+        s = Session(pw, 390, 780, touch=True); p = s.p; s.start(PACK); p.locator('[data-key="8"]').tap(); p.locator('[data-next]').tap(); p.wait_for_timeout(100); p.reload()
+        full = "()=>{const f=Storage.prototype.setItem;window.fix=()=>{Storage.prototype.setItem=f};Storage.prototype.setItem=function(k,v){if(k.includes('draft'))throw new DOMException('full','QuotaExceededError');return f.call(this,k,v)}}"
+        s.start(PACK, goto=False, press=False); p.evaluate(full); p.get_by_role('button', name='Start Count').click(); p.get_by_text('cannot store anything more').wait_for(); shut = p.locator('[data-sheet]').count() == 0
+        p.evaluate('fix()'); p.get_by_role('button', name='Start Count').click(); p.locator('[data-sheet]').wait_for(); p.get_by_role('button', name='Full list').tap()
+        check('opened again while the storage is full: it says so, and the number is still there', shut and p.eval_on_selector_all('input[data-count]', 'e=>e.map(x=>x.value).filter(Boolean)') == ['8']); s.close()
+
     if section('the room is changed while it loads'):
         s = Session(pw, 1440, 900); b = book(PACK); e = book(E1); p = s.p; p.goto(BASE + '/stream-counts'); p.wait_for_selector('select[name=location_id] option:nth-child(2)', state='attached')
         p.select_option('select[name=location_id]', label=PACK)
@@ -545,8 +551,8 @@ with sync_playwright() as pw:
         s.accept = True; plan(80); go(s).evaluate('b=>{b.click();b.click()}'); done(s); check('double click: one count', len(counts()) == 1 and not applied(PACK, b, less(b))); s.close(); ctl('reset', {})
         s, b = submit_with([]); s.p.wait_for_timeout(100); one = s.p; s.page(); s.start(PACK)
         check('the second tab shows the same draft', all(s.p.eval_on_selector_all('input[data-count]', 'e=>e.map(x=>x.value)')))
-        two = s.p; s.p = one; go(s).click(); done(s); s.p = two; go(s).click(); s.p.get_by_text('already submitted').wait_for()
-        check('the same count from the second tab: refused', len(counts()) == 1 and not applied(PACK, b, less(b))); s.close()
+        two = s.p; go(s).click(); done(s); s.p = one; go(s).click(); one.get_by_text('opened in another tab').first.wait_for()
+        check('the same count from the first tab: refused', len(counts()) == 1 and not applied(PACK, b, less(b))); s.close()
 
     if section('speed: 15 rows at 90 ms per request'):
         s = Session(pw, 1440, 900); b = book(PACK); s.start(PACK); ids = order(s); SHEET = set(ids); pos = [i for i in ids if b.get(i, 0) > 1][:15]
