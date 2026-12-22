@@ -94,11 +94,10 @@ export default function ViewInventory() {
 
   const loadData = async () => {
     try {
-      const locData = await fetchLocations('Physical')
-      setLocations(locData)
-      loadInventory()
+      // Stock itself is read by the selectedLocation effect above, which also runs on open.
       loadCardsByLocation()
       loadPrices()
+      setLocations(await fetchLocations('Physical'))
     } catch (error) {
       console.error('Error loading data:', error)
       addToast('Failed to load data', 'error')

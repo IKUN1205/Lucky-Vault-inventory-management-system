@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react'
+import React, { Suspense, useState, useEffect, useMemo } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../lib/AuthContext'
 import { FEATURE_FLAGS } from '../lib/featureFlags'
+import { countVisit, mostUsed } from '../lib/mostUsed'
+import QuickSearch from './QuickSearch'
 import {
   Home,
   Package,
@@ -165,6 +167,9 @@ const navSections = [
   },
 ]
 
+// These routes are guarded by /singles in App.jsx, so the sidebar asks the same question.
+const GATE = { '/cards': '/singles', '/cards/scan': '/singles', '/cards/log': '/singles' }
+
 export default function Layout({ children }) {
   // Mobile slide-in state (unchanged) — controls the off-canvas drawer on
   // small screens. Always opens fully expanded; collapsed mode doesn't apply
@@ -194,14 +199,19 @@ export default function Layout({ children }) {
   // become empty (e.g. a streamer with no Admin access shouldn't see an empty
   // "Admin" header).
   const pinnedPaths = PINNED_TOP[user?.id] || []
+  const canOpen = (item) => hasAccess(GATE[item.path] || item.path)
   const allItems = navSections.flatMap(section => section.items)
-  const pinnedItems = pinnedPaths.map(path => allItems.find(item => item.path === path && hasAccess(item.path))).filter(Boolean)
+  const usedPaths = useMemo(() => user?.id ? mostUsed(user.id) : [], [user?.id])
+  useEffect(() => { if (user?.id) countVisit(user.id, location.pathname) }, [user?.id, location.pathname])
+  const pinnedItems = pinnedPaths.map(path => allItems.find(item => item.path === path && canOpen(item))).filter(Boolean)
+  const usedItems = usedPaths.map(path => allItems.find(item => item.path === path && canOpen(item) && !pinnedItems.includes(item))).filter(Boolean)
   const visibleSections = [
     ...(pinnedItems.length ? [{ title: 'This week', items: pinnedItems }] : []),
+    ...(usedItems.length ? [{ title: 'Most used', items: usedItems }] : []),
     ...navSections
       .map(section => ({
         ...section,
-        items: section.items.filter(item => hasAccess(item.path) && !pinnedItems.includes(item))
+        items: section.items.filter(item => canOpen(item) && !pinnedItems.includes(item))
       }))
       .filter(section => section.items.length > 0)
   ]
@@ -270,6 +280,11 @@ export default function Layout({ children }) {
               {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
             </button>
           </div>
+        </div>
+
+        <div className={collapsed ? 'px-2 pt-2' : 'px-3 pt-3'}>
+          <QuickSearch pages={allItems.filter(canOpen)} showStock={hasAccess('/inventory')} collapsed={collapsed}
+            onExpand={() => { setCollapsed(false); setSidebarOpen(true) }} onNavigate={() => setSidebarOpen(false)} />
         </div>
 
         {/* Navigation — rendered as sections with small uppercase headers.
@@ -364,7 +379,7 @@ export default function Layout({ children }) {
       {/* Main content */}
       <main className="flex-1 overflow-auto">
         <div className="p-6 lg:p-8 max-w-7xl mx-auto">
-          {children}
+          <Suspense fallback={<div className="flex justify-center py-24"><div className="spinner"></div></div>}>{children}</Suspense>
         </div>
       </main>
     </div>

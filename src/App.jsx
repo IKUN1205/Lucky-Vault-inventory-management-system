@@ -5,64 +5,66 @@ import { AuthProvider, useAuth } from './lib/AuthContext'
 // Pages
 import Login from './pages/Login'
 import AccessDenied from './pages/AccessDenied'
-import Dashboard from './pages/Dashboard'
-import PurchasedItems from './pages/PurchasedItems'
-import BuyListIntake from './pages/BuyListIntake'
-import IntakeToMaster from './pages/IntakeToMaster'
-import MovedInventory from './pages/MovedInventory'
-import OnlineOrders from './pages/OnlineOrders'
-import BreakBox from './pages/BreakBox'
-import SendToGrading from './pages/SendToGrading'
-import StorefrontSale from './pages/StorefrontSale'
-import Returns from './pages/Returns'
-import WeOwe from './pages/WeOwe'
-import BusinessExpenses from './pages/BusinessExpenses'
-import ViewInventory from './pages/ViewInventory'
-import HighValueTracking from './pages/HighValueTracking'
-import AddProduct from './pages/AddProduct'
-import Reports from './pages/Reports'
-import StreamCounts from './pages/StreamCounts'
-import InventoryAudit from './pages/InventoryAudit'
-import PlatformSales from './pages/PlatformSales'
-import ProductMapping from './pages/ProductMapping'
-import ProductBarcodes from './pages/ProductBarcodes'
-import UserManagement from './pages/UserManagement'
-import Turnover from './pages/Turnover'
-import ExecutiveReport from './pages/ExecutiveReport'
-import WeeklyUsage from './pages/WeeklyUsage'
-import Audit from './pages/Audit'
-import StorefrontImport from './pages/StorefrontImport'
-import StreamSessions from './pages/StreamSessions'
-import AuditHistory from './pages/AuditHistory'
-import SinglesInventory from './pages/SinglesInventory'
-import AddSingle from './pages/AddSingle'
-import SinglesScan from './pages/SinglesScan'
-import BulkAddSingles from './pages/BulkAddSingles'
-import SinglesLog from './pages/SinglesLog'
-import SlabsInventory from './pages/SlabsInventory'
-import SlabsScan from './pages/SlabsScan'
-import Inventory from './pages/Inventory'
-import CardsScan from './pages/CardsScan'
-import CardsLog from './pages/CardsLog'
-import CardsAudit from './pages/CardsAudit'
-import StockCheck from './pages/StockCheck'
-import Grading from './pages/Grading'
-import SinglesView from './pages/SinglesView'
-import ShowReconcile from './pages/ShowReconcile'
-import JapanInventory from './pages/JapanInventory'
-import JapanAcquisitions from './pages/JapanAcquisitions'
-import JapanStreamSales from './pages/JapanStreamSales'
-import JapanLocalSales from './pages/JapanLocalSales'
-import JapanShipments from './pages/JapanShipments'
-import JapanLog from './pages/JapanLog'
-import JapanAddProduct from './pages/JapanAddProduct'
-// CN/JP finance — flag-gated (VITE_ENABLE_CN_JP_FINANCE)
-import ChinaAcquisitions from './pages/ChinaAcquisitions'
-import FxTransfers from './pages/FxTransfers'
 
 // Components
 import Layout from './components/Layout'
 import { FEATURE_FLAGS } from './lib/featureFlags'
+import { lazyPage } from './lib/lazyPage'
+
+// Pages load on first visit (their own file each), so opening one page no longer downloads all of them.
+const Dashboard = lazyPage(() => import('./pages/Dashboard'))
+const PurchasedItems = lazyPage(() => import('./pages/PurchasedItems'))
+const BuyListIntake = lazyPage(() => import('./pages/BuyListIntake'))
+const IntakeToMaster = lazyPage(() => import('./pages/IntakeToMaster'))
+const MovedInventory = lazyPage(() => import('./pages/MovedInventory'))
+const OnlineOrders = lazyPage(() => import('./pages/OnlineOrders'))
+const BreakBox = lazyPage(() => import('./pages/BreakBox'))
+const SendToGrading = lazyPage(() => import('./pages/SendToGrading'))
+const StorefrontSale = lazyPage(() => import('./pages/StorefrontSale'))
+const Returns = lazyPage(() => import('./pages/Returns'))
+const WeOwe = lazyPage(() => import('./pages/WeOwe'))
+const BusinessExpenses = lazyPage(() => import('./pages/BusinessExpenses'))
+const ViewInventory = lazyPage(() => import('./pages/ViewInventory'))
+const HighValueTracking = lazyPage(() => import('./pages/HighValueTracking'))
+const AddProduct = lazyPage(() => import('./pages/AddProduct'))
+const Reports = lazyPage(() => import('./pages/Reports'))
+const StreamCounts = lazyPage(() => import('./pages/StreamCounts'))
+const InventoryAudit = lazyPage(() => import('./pages/InventoryAudit'))
+const PlatformSales = lazyPage(() => import('./pages/PlatformSales'))
+const ProductMapping = lazyPage(() => import('./pages/ProductMapping'))
+const ProductBarcodes = lazyPage(() => import('./pages/ProductBarcodes'))
+const UserManagement = lazyPage(() => import('./pages/UserManagement'))
+const Turnover = lazyPage(() => import('./pages/Turnover'))
+const ExecutiveReport = lazyPage(() => import('./pages/ExecutiveReport'))
+const WeeklyUsage = lazyPage(() => import('./pages/WeeklyUsage'))
+const Audit = lazyPage(() => import('./pages/Audit'))
+const StorefrontImport = lazyPage(() => import('./pages/StorefrontImport'))
+const StreamSessions = lazyPage(() => import('./pages/StreamSessions'))
+const AuditHistory = lazyPage(() => import('./pages/AuditHistory'))
+const SinglesInventory = lazyPage(() => import('./pages/SinglesInventory'))
+const AddSingle = lazyPage(() => import('./pages/AddSingle'))
+const SinglesScan = lazyPage(() => import('./pages/SinglesScan'))
+const BulkAddSingles = lazyPage(() => import('./pages/BulkAddSingles'))
+const SinglesLog = lazyPage(() => import('./pages/SinglesLog'))
+const SlabsInventory = lazyPage(() => import('./pages/SlabsInventory'))
+const SlabsScan = lazyPage(() => import('./pages/SlabsScan'))
+const Inventory = lazyPage(() => import('./pages/Inventory'))
+const CardsScan = lazyPage(() => import('./pages/CardsScan'))
+const CardsLog = lazyPage(() => import('./pages/CardsLog'))
+const CardsAudit = lazyPage(() => import('./pages/CardsAudit'))
+const StockCheck = lazyPage(() => import('./pages/StockCheck'))
+const Grading = lazyPage(() => import('./pages/Grading'))
+const SinglesView = lazyPage(() => import('./pages/SinglesView'))
+const ShowReconcile = lazyPage(() => import('./pages/ShowReconcile'))
+const JapanInventory = lazyPage(() => import('./pages/JapanInventory'))
+const JapanAcquisitions = lazyPage(() => import('./pages/JapanAcquisitions'))
+const JapanStreamSales = lazyPage(() => import('./pages/JapanStreamSales'))
+const JapanLocalSales = lazyPage(() => import('./pages/JapanLocalSales'))
+const JapanShipments = lazyPage(() => import('./pages/JapanShipments'))
+const JapanLog = lazyPage(() => import('./pages/JapanLog'))
+const JapanAddProduct = lazyPage(() => import('./pages/JapanAddProduct'))
+const ChinaAcquisitions = lazyPage(() => import('./pages/ChinaAcquisitions'))
+const FxTransfers = lazyPage(() => import('./pages/FxTransfers'))
 
 // Protected Route wrapper
 function ProtectedRoute({ children, path }) {
