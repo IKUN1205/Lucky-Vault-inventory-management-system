@@ -44,6 +44,7 @@ export const emptyDraft = (counterId, rows = [], countId = newCountId()) => ({
   basis: basisOf(rows),
   count_id: countId,        // the id the count will be saved under, fixed before the first try
   counts: {},               // product_id -> digits as typed; no key or '' = not counted yet
+  parked: {},               // product_id -> ['0', its stock]: counted as none, but not on the list this time
   extras: [],               // [{ name, qty, id }] things on the shelf that are not on the list
   notes: '',
   skipped: [],              // product_ids the counter skipped, shown first on the check screen
@@ -98,7 +99,7 @@ export const renewDraftId = (locationId, counterId) => {
 }
 
 const hasContent = (d) => d.extras.length > 0 || d.notes.trim() !== '' || d.skipped.length > 0 ||
-  Object.values(d.counts).some(isFilled)
+  Object.values(d.counts).some(isFilled) || Object.keys(d.parked).length > 0
 
 // `rows` is the stock as it is now. A number typed against stock that has changed since (goods were moved, or somebody else
 // filed a count) would be deducted wrongly, so those rows come back empty, marked "please count these again".
@@ -107,18 +108,24 @@ export const loadDraft = (locationId, counterId, rows, now = Date.now()) => {
   if (!raw) return null
   const onSheet = new Set(rows.map(r => r.product_id))
   const basis = basisOf(rows)
-  const typed = Object.entries(raw.counts || {}).filter(([, v]) => isFilled(v))
-  const moved = typed.filter(([id, v]) => onSheet.has(id) && !stillStands(countValue(v), raw.basis?.[id], basis[id][0], basis[id][2]))
+  // product_id -> [digits, the stock they were typed against], with the parked ones of last time.
+  const typed = Object.entries({
+    ...raw.parked,
+    ...Object.fromEntries(Object.entries(raw.counts || {}).filter(([, v]) => isFilled(v)).map(([id, v]) => [id, [v, raw.basis?.[id]]]))
+  })
+  const moved = typed.filter(([id, [v, was]]) => onSheet.has(id) && !stillStands(countValue(v), was, basis[id][0], basis[id][2]))
     .map(([id]) => id)
   const keep = (list) => (Array.isArray(list) ? list.filter(id => onSheet.has(id)) : [])
   const d = { ...emptyDraft(counterId), ...raw }
   delete d.saved_at
   delete d.tab
   d.basis = basis
-  d.counts = Object.fromEntries(typed.filter(([id]) => onSheet.has(id) && !moved.includes(id)))
+  d.counts = Object.fromEntries(typed.filter(([id]) => onSheet.has(id) && !moved.includes(id)).map(([id, [v]]) => [id, v]))
   d.extras = Array.isArray(raw.extras) ? [...raw.extras] : []
-  // Counted, but the product is not on the list any more: keep the number as an item that is not on the list.
-  for (const [id, v] of typed) {
+  // Counted, but the product is not on the list: keep the number as an item that is not on the list. A zero says nothing
+  // there, so it waits: the product may only have been impossible to look up this time.
+  d.parked = Object.fromEntries(typed.filter(([id, [v]]) => !onSheet.has(id) && Number(v) === 0))
+  for (const [id, [v]] of typed) {
     if (!onSheet.has(id) && Number(v) > 0 && !d.extras.some(x => x.id === id)) {
       d.extras.push({ name: raw.basis?.[id]?.[1] || 'Product no longer on the list', qty: Number(v), id })
     }

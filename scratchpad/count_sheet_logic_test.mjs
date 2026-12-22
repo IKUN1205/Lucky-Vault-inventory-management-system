@@ -476,6 +476,20 @@ console.log('draft')
     eq('no room to take it over: said, and nothing is lost', [claimDraft('P', 'u1', 't3'), draftTab('P', 'u1'), loadDraft('P', 'u1', was).counts], [false, 't2', { more: '7', gone: '0' }])
     localStorage.setItem = (k, v) => mem.set(k, v)
   }
+  {
+    // Review round 9: a pinned pack counted as none, which cannot be looked up for a while.
+    const row = (id, quantity) => ({ product_id: id, quantity, last_updated: id === 'pinned' ? null : 't', product: { name: id, language: 'EN' } })
+    const all = [row('ordinary', 10), row('other', 6), row('pinned', 0)]; const short = all.slice(0, 2)
+    saveDraft('Q', { ...emptyDraft('u1', all), counts: { ordinary: '8', pinned: '0' } })
+    const gone = loadDraft('Q', 'u1', short); saveDraft('Q', { ...gone, counts: { ...gone.counts, other: '5' } })
+    const still = loadDraft('Q', 'u1', short); saveDraft('Q', still)                      // and a second time without it
+    const back = loadDraft('Q', 'u1', all)
+    eq('a zero for a product that is missing for a while comes back', [gone.counts, gone.extras, back.counts, back.recheck, back.parked], [{ ordinary: '8' }, [], { pinned: '0', ordinary: '8', other: '5' }, [], {}])
+    const now = loadDraft('Q', 'u1', [...short, row('pinned', 4)]); eq('unless its stock has changed: then it is counted again', [now.counts, now.recheck, now.parked], [{ ordinary: '8', other: '5' }, ['pinned'], {}])
+    saveDraft('Q', { ...emptyDraft('u1', all), counts: { pinned: '0' } }); const only = loadDraft('Q', 'u1', short); saveDraft('Q', { ...only, counts: { other: '5' } })
+    eq('also when that zero was the only number', loadDraft('Q', 'u1', all).counts, { pinned: '0', other: '5' })
+    saveDraft('Q', emptyDraft('u1', short)); eq('started over: it does not come back', loadDraft('Q', 'u1', all), null)
+  }
   eq('yesterday: no id to go on with', storedCountId('M', 'u1', Date.now() + DRAFT_MAX_AGE_MS + 1000), null)
   eq('gone: nobody has it', [(clearDraft('M', 'u1'), draftTab('M', 'u1')), storedCountId('M', 'u1')], [null, null])
   ok('id looks like a uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(newCountId()))
