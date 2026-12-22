@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
+import { FEATURE_FLAGS } from '../lib/featureFlags'
 import {
   Package,
   ShoppingCart,
@@ -21,65 +22,88 @@ import {
   ChevronRight
 } from 'lucide-react'
 
+// In order of how often the floor needs them. A person's first five are big tiles, the rest small links.
 const jobs = [
-  { path: '/move-inventory', label: 'Move', hint: 'Send stock to a room', icon: ArrowRightLeft },
-  { path: '/intake', label: 'Receive', hint: 'Check in a delivery', icon: Package },
-  { path: '/inventory', label: 'View stock', hint: 'What each room holds', icon: Eye },
-  { path: '/storefront-sale', label: 'Store sale', hint: 'Ring up a customer', icon: DollarSign },
-  { path: '/stream-counts', label: 'Stream count', hint: 'Count after a show', icon: ClipboardList },
-]
-
-const more = [
-  { path: '/break-box', label: 'Break box', icon: Box },
-  { path: '/add-product', label: 'Add product', icon: Plus },
-  { path: '/grading', label: 'Send to grading', icon: Diamond },
-  { path: '/high-value', label: 'High value', icon: Star },
-  { path: '/expenses', label: 'Expenses', icon: Receipt },
-  { path: '/reports', label: 'Reports', icon: BarChart3 },
+  { path: '/move-inventory', label: 'Move', hint: 'Send stock to a room', icon: ArrowRightLeft, sc: '10,132,255' },
+  { path: '/intake', label: 'Receive', hint: 'Check in a delivery', icon: Package, sc: '48,209,88' },
+  { path: '/inventory', label: 'View stock', hint: 'What each room holds', icon: Eye, sc: '100,210,255' },
+  { path: '/storefront-sale', label: 'Store sale', hint: 'Ring up a customer', icon: DollarSign, sc: '255,159,10' },
+  { path: '/stream-counts', label: 'Stream count', hint: 'Count after a show', icon: ClipboardList, sc: '191,90,242' },
+  { path: '/add-product', label: 'Add product', hint: 'Create a new SKU', icon: Plus, sc: '255,55,95' },
+  { path: '/jp/inventory', label: '日本库存', hint: '查看日本仓', icon: Package, sc: '255,69,58' },
+  { path: '/jp/acquisitions', label: '日本进货', hint: '登记进货', icon: ShoppingCart, sc: '94,92,230' },
+  { path: '/cn/acquisitions', label: '中国进货', hint: '登记进货', icon: ShoppingCart, sc: '255,69,58', off: !FEATURE_FLAGS.cnJpFinance },
+  { path: '/cn/fx-transfers', label: '外汇划转', hint: '登记划转', icon: ArrowRightLeft, sc: '94,92,230', off: !FEATURE_FLAGS.cnJpFinance },
+  { path: '/break-box', label: 'Break box', icon: Box, sc: '255,159,10' },
+  { path: '/grading', label: 'Send to grading', icon: Diamond, sc: '191,90,242' },
+  { path: '/high-value', label: 'High value', icon: Star, sc: '255,214,10' },
+  { path: '/expenses', label: 'Expenses', icon: Receipt, sc: '142,142,147' },
+  { path: '/reports', label: 'Reports', icon: BarChart3, sc: '94,92,230' },
 ]
 
 export default function Dashboard() {
   const { user, hasAccess } = useAuth()
-  const canOpen = (a) => hasAccess(a.path)
+  const mine = jobs.filter(j => !j.off && hasAccess(j.path))
   return (
     <div className="fade-in">
-      <h1 className="font-display text-2xl font-bold text-white mb-5 pl-12 lg:pl-0">
+      <h1 className="font-display text-3xl font-bold text-white mb-5">
         {user?.name ? `Hi ${user.name}` : 'Lucky Vault'}
       </h1>
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        {jobs.filter(canOpen).map((a) => (
-          <Link key={a.path} to={a.path}
-            className="rounded-xl border border-vault-border bg-vault-surface p-4 min-h-[104px] flex flex-col justify-between hover:border-vault-gold focus-visible:border-vault-gold transition-colors">
-            <a.icon className="text-vault-gold" size={24} />
+        {mine.slice(0, 5).map((a, i) => (
+          <Link key={a.path} to={a.path} style={{ '--sc': a.sc, '--i': i }}
+            className="tile p-4 min-h-[124px] flex flex-col justify-between">
+            <a.icon size={26} />
             <span>
-              <span className="block text-white font-semibold">{a.label}</span>
-              <span className="block text-xs text-gray-400">{a.hint}</span>
+              <span className="block text-white text-lg font-semibold tracking-tight">{a.label}</span>
+              {a.hint && <span className="block text-xs text-gray-400">{a.hint}</span>}
             </span>
           </Link>
         ))}
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        {more.filter(canOpen).map((a) => (
-          <Link key={a.path} to={a.path}
-            className="inline-flex items-center gap-2 rounded-lg border border-vault-border px-3 min-h-[44px] text-sm text-gray-300 hover:text-white hover:border-vault-gold transition-colors">
-            <a.icon size={16} /> {a.label}
-          </Link>
-        ))}
-      </div>
+      {mine.length > 5 && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {mine.slice(5).map((a) => (
+            <Link key={a.path} to={a.path}
+              className="inline-flex items-center gap-2 rounded-full bg-vault-surface px-4 min-h-[44px] text-sm text-gray-300 hover:text-white hover:bg-vault-dark transition-colors">
+              <a.icon size={16} /> {a.label}
+            </Link>
+          ))}
+        </div>
+      )}
 
-      <DailyUsageCard />
+      {/* The numbers below show what we spend: only for people who were given the Dashboard page. */}
+      {hasAccess('/') && <>
+        <QuickStats />
 
-      {/* Sealed BUYS — the purchasing mirror of the usage card above (boss 2026-06-24). */}
-      <DailyBuyCard />
+        <DailyUsageCard />
 
-      {/* JP Buyback Board — the nightly kaitori price image; hides itself if it cannot load. */}
-      <KaitoriBoardCard />
+        {/* Sealed BUYS — the purchasing mirror of the usage card above (boss 2026-06-24). */}
+        <DailyBuyCard />
 
-      <QuickStats />
+        {/* JP Buyback Board — the nightly kaitori price image; hides itself if it cannot load. */}
+        <KaitoriBoardCard />
+      </>}
     </div>
   )
+}
+
+// Number that counts up when it first appears.
+function CountUp({ value }) {
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setN(value); return }
+    const t0 = performance.now()
+    let id = requestAnimationFrame(function step(t) {
+      const p = Math.min(Math.max((t - t0) / 700, 0), 1)
+      setN(Math.round(value * (1 - (1 - p) ** 3)))
+      if (p < 1) id = requestAnimationFrame(step)
+    })
+    return () => cancelAnimationFrame(id)
+  }, [value])
+  return n.toLocaleString()
 }
 
 // Per-stream-room SEALED usage — same data the Lark report sends
@@ -123,7 +147,7 @@ function DailyUsageCard() {
   const toggle = (room) => setOpen(o => ({ ...o, [room]: !o[room] }))
 
   return (
-    <div className="mt-8 card">
+    <div className="mt-6 card">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
           <Boxes className="text-vault-gold" size={20} /> Sealed usage by room
@@ -182,7 +206,7 @@ function DailyUsageCard() {
                       </span>
                     </button>
                     {isOpen && (
-                      <div className="px-3 pb-3 space-y-3 max-h-96 overflow-y-auto">
+                      <div className="reveal px-3 pb-3 space-y-3 max-h-96 overflow-y-auto">
                         {streamers.map((s, si) => (
                           <div key={si}>
                             <div className="flex items-center justify-between text-sm border-b border-vault-border/40 pb-1 mb-1">
@@ -316,7 +340,7 @@ function DailyBuyCard() {
   const toggle = (k) => setOpen(o => ({ ...o, [k]: !o[k] }))
 
   return (
-    <div className="mt-8 card">
+    <div className="mt-6 card">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
           <ShoppingCart className="text-vault-gold" size={20} /> Sealed buys by side
@@ -376,7 +400,7 @@ function DailyBuyCard() {
                       <span className="text-sm text-gray-300">{g.units} units · <span className="text-vault-gold">{usd(g.usd)}</span></span>
                     </button>
                     {isOpen && (
-                      <div className="px-3 pb-3 space-y-3 max-h-96 overflow-y-auto">
+                      <div className="reveal px-3 pb-3 space-y-3 max-h-96 overflow-y-auto">
                         {buyers.map((b, bi) => (
                           <div key={bi}>
                             <div className="flex items-center justify-between text-sm border-b border-vault-border/40 pb-1 mb-1">
@@ -417,7 +441,7 @@ function KaitoriBoardCard() {
   const day = new Date().toLocaleDateString('en-CA').replace(/-/g, '')
   const url = `https://lv-slabs.luckyvault.us/kaitori/today.png?v=${day}`
   return (
-    <div className="mt-8 card">
+    <div className="mt-6 card">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
         <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
           <BarChart3 className="text-vault-gold" size={20} /> 🇯🇵 日本買取行情 · JP Buyback Board
@@ -482,11 +506,11 @@ function QuickStats() {
   if (tiles.length === 0) return null
 
   return (
-    <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4">
+    <div className="mt-6 grid grid-cols-3 gap-3">
       {tiles.map(t => (
-        <div key={t.label} className="card">
+        <div key={t.label} className="card !p-4">
           <p className="text-gray-400 text-sm mb-1">{t.label}</p>
-          <p className={`font-display text-2xl font-bold ${t.cls}`}>{t.value.toLocaleString()}</p>
+          <p className={`font-display text-2xl font-bold ${t.cls}`}><CountUp value={t.value} /></p>
         </div>
       ))}
     </div>

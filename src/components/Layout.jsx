@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useMemo } from 'react'
+import React, { Suspense, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../lib/AuthContext'
 import { FEATURE_FLAGS } from '../lib/featureFlags'
@@ -167,6 +167,13 @@ const navSections = [
   },
 ]
 
+// Icon colour per section (system colours, same set as the ship board tiles).
+const COLORS = { Overview: '10,132,255', Receive: '48,209,88', Operations: '255,159,10', Sales: '191,90,242', Reports: '94,92,230', Cards: '255,55,95', Admin: '142,142,147' }
+const colorOf = (path) => {
+  const s = navSections.find(x => x.items.some(i => i.path === path))
+  return COLORS[s?.title] || '100,210,255'
+}
+
 // These routes are guarded by /singles in App.jsx, so the sidebar asks the same question.
 const GATE = { '/cards': '/singles', '/cards/scan': '/singles', '/cards/log': '/singles' }
 
@@ -199,7 +206,7 @@ export default function Layout({ children }) {
   // become empty (e.g. a streamer with no Admin access shouldn't see an empty
   // "Admin" header).
   const pinnedPaths = PINNED_TOP[user?.id] || []
-  const canOpen = (item) => hasAccess(GATE[item.path] || item.path)
+  const canOpen = (item) => item.path === '/' || hasAccess(GATE[item.path] || item.path)
   const allItems = navSections.flatMap(section => section.items)
   const usedPaths = useMemo(() => user?.id ? mostUsed(user.id) : [], [user?.id])
   useEffect(() => { if (user?.id) countVisit(user.id, location.pathname) }, [user?.id, location.pathname])
@@ -216,6 +223,15 @@ export default function Layout({ children }) {
       .filter(section => section.items.length > 0)
   ]
 
+  const nav = useRef(null)
+  const [pill, setPill] = useState(null)
+  const shown = visibleSections.map(s => s.title + s.items.length).join()
+  useLayoutEffect(() => {
+    const el = nav.current?.querySelector('[aria-current="page"]')
+    setPill(el ? { y: el.offsetTop, h: el.offsetHeight } : null)
+  }, [location.pathname, collapsed, shown])
+  const here = allItems.find(item => isActive(item.path))
+
   const handleLogout = () => {
     if (confirm('Are you sure you want to logout?')) {
       logout()
@@ -227,14 +243,14 @@ export default function Layout({ children }) {
     // and the sidebar/main can scroll INDEPENDENTLY via their own overflow:auto
     // rather than the whole page scrolling together (which made the sidebar
     // fly off-screen when the main content was tall — e.g. Singles Inventory).
-    <div className="h-screen flex overflow-hidden">
+    <div className="h-screen flex flex-col lg:flex-row overflow-hidden">
       {/* Mobile menu button */}
-      <button
-        className="lg:hidden fixed top-4 left-4 z-50 p-2 bg-vault-surface rounded-lg border border-vault-border"
-        onClick={() => setSidebarOpen(!sidebarOpen)}
-      >
-        {sidebarOpen ? <X size={24} /> : <Menu size={24} />}
-      </button>
+      <div className="lg:hidden glass flex items-center gap-2 h-14 px-2 border-b border-vault-border flex-shrink-0">
+        <button className="lg:hidden w-11 h-11 flex items-center justify-center text-vault-gold" aria-label="Menu" onClick={() => setSidebarOpen(true)}>
+          <Menu size={24} />
+        </button>
+        <span className="font-semibold text-white truncate">{here?.path === '/' ? 'Lucky Vault' : here?.label || 'Lucky Vault'}</span>
+      </div>
 
       {/* Sidebar.
           Width is driven by `collapsed` on lg+. On mobile the full-width
@@ -243,8 +259,8 @@ export default function Layout({ children }) {
       <aside className={`
         fixed lg:static inset-y-0 left-0 z-40
         ${collapsed ? 'lg:w-16' : 'lg:w-64'} w-64
-        bg-vault-darker border-r border-vault-border
-        transform transition-all duration-200 ease-in-out flex flex-col
+        glass border-r border-vault-border
+        transform transition-all duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] flex flex-col
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
       `}>
         {/* Logo + collapse toggle. In EXPANDED mode they share a row (logo
@@ -252,20 +268,20 @@ export default function Layout({ children }) {
             width can't fit both side-by-side, so we stack vertically — LV
             badge on top, chevron below, both centered. Prevents the overlap
             that the previous side-by-side layout had at narrow widths. */}
-        <div className={`border-b border-vault-border ${collapsed ? 'p-3' : 'p-6'}`}>
+        <div className={`border-b border-vault-border ${collapsed ? 'p-3' : 'p-4'}`}>
           <div className={collapsed
             ? 'flex flex-col items-center gap-2'
             : 'flex items-center justify-between gap-2'}>
             <Link to="/" className={collapsed
               ? 'flex items-center justify-center'
               : 'flex items-center gap-3 min-w-0'}>
-              <div className="w-10 h-10 bg-gradient-to-br from-vault-gold to-amber-600 rounded-lg flex items-center justify-center flex-shrink-0">
-                <span className="font-display font-bold text-vault-dark text-lg">LV</span>
+              <div className="w-10 h-10 bg-gradient-to-br from-[#f7d774] to-[#b8860b] rounded-xl flex items-center justify-center flex-shrink-0">
+                <span className="font-display font-bold text-black text-lg">LV</span>
               </div>
               {!collapsed && (
                 <div className="min-w-0">
-                  <h1 className="font-display font-bold text-lg text-white truncate">LUCKY VAULT</h1>
-                  <p className="text-xs text-gray-400">Inventory System</p>
+                  <h1 className="font-display font-bold text-white truncate">Lucky Vault</h1>
+                  <p className="text-xs text-gray-400">Inventory</p>
                 </div>
               )}
             </Link>
@@ -279,6 +295,9 @@ export default function Layout({ children }) {
             >
               {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
             </button>
+            <button className="lg:hidden w-11 h-11 flex items-center justify-center text-gray-400" aria-label="Close menu" onClick={() => setSidebarOpen(false)}>
+              <X size={20} />
+            </button>
           </div>
         </div>
 
@@ -291,10 +310,12 @@ export default function Layout({ children }) {
             When collapsed (whole sidebar), the section headers hide and
             items show icon-only with hover tooltips (title attribute). */}
         <nav className={`overflow-y-auto flex-1 ${collapsed ? 'p-2' : 'p-3'}`}>
+          <div ref={nav} className="relative">
+          {pill && <div className="nav-pill" style={{ transform: `translateY(${pill.y}px)`, height: pill.h }} />}
           {visibleSections.map((section, sectionIdx) => (
             <div key={section.title} className={sectionIdx > 0 ? 'mt-4' : ''}>
               {!collapsed && (
-                <div className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+                <div className="px-3 mb-1 text-xs font-semibold text-gray-500">
                   {section.title}
                 </div>
               )}
@@ -305,21 +326,23 @@ export default function Layout({ children }) {
                     to={item.path}
                     onClick={() => setSidebarOpen(false)}
                     title={collapsed ? item.label : undefined}
+                    aria-current={isActive(item.path) ? 'page' : undefined}
                     className={`
-                      flex items-center gap-3 rounded-lg transition-all
-                      ${collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2'}
+                      relative flex items-center gap-3 rounded-lg transition-colors
+                      ${collapsed ? 'justify-center px-2 py-2.5' : 'px-2 py-1.5'}
                       ${isActive(item.path)
-                        ? 'bg-vault-gold/10 text-vault-gold border border-vault-gold/30'
-                        : 'text-gray-400 hover:bg-vault-surface hover:text-white'}
+                        ? 'text-white'
+                        : 'text-gray-300 hover:bg-white/5 hover:text-white'}
                     `}
                   >
-                    <item.icon size={18} className="flex-shrink-0" />
+                    <span className="nav-icon" style={{ '--sc': colorOf(item.path) }}><item.icon size={15} /></span>
                     {!collapsed && <span className="text-sm font-medium truncate">{item.label}</span>}
                   </Link>
                 ))}
               </div>
             </div>
           ))}
+          </div>
         </nav>
 
         {/* User Info & Logout. In collapsed mode we stack the avatar above
@@ -378,7 +401,7 @@ export default function Layout({ children }) {
 
       {/* Main content */}
       <main className="flex-1 overflow-auto">
-        <div className="p-6 lg:p-8 max-w-7xl mx-auto">
+        <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
           <Suspense fallback={<div className="flex justify-center py-24"><div className="spinner"></div></div>}>{children}</Suspense>
         </div>
       </main>

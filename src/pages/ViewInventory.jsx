@@ -455,7 +455,7 @@ export default function ViewInventory() {
         </div>
         <div className="card text-center">
           <p className="text-gray-400 text-sm">Total Value</p>
-          <p className="text-2xl font-bold text-vault-gold">{stockState === 'ok' ? `$${totalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}</p>
+          <p className="text-2xl font-bold text-vault-gold">{stockState === 'ok' ? `$${totalValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</p>
         </div>
         <div className="card text-center">
           <p className="text-gray-400 text-sm">Locations</p>
@@ -499,7 +499,7 @@ export default function ViewInventory() {
               </div>
               {items.length > 0 && (
                 <span className="text-vault-gold font-semibold">
-                  ${locationTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  ${locationTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               )}
             </div>
