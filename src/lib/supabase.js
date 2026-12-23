@@ -1229,6 +1229,17 @@ export const updateInventoryManual = async (productId, locationId, quantityChang
   }
 }
 
+// The row as it is right now, read just before receiving against it.
+export const fetchAcquisitionState = async (id) => {
+  const { data, error } = await supabase
+    .from('acquisitions')
+    .select('status, quantity_received, quantity_purchased, deleted')
+    .eq('id', id)
+    .single()
+  if (error) throw error
+  return data
+}
+
 export const updateAcquisitionStatus = async (id, status, quantityReceived = null) => {
   const updateData = { status, updated_at: new Date().toISOString() }
   if (quantityReceived !== null) {

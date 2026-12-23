@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 
 import {
   fetchAcquisitions,
+  fetchAcquisitionState,
   fetchLocations,
   fetchProducts,
   createReceipt,
@@ -91,6 +92,7 @@ export default function IntakeToMaster() {
   const [masterLocation, setMasterLocation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [processingId, setProcessingId] = useState(null)
+  const busy = useRef(false)  // one receive or undo at a time: each builds on the numbers the last one left
   const loadSeq = useRef(0)   // only the newest read may fill the page
   // When a scan matches a pending acquisition, we briefly highlight that
   // card so the warehouse staffer's eyes know where to go. Cleared after
@@ -272,7 +274,11 @@ export default function IntakeToMaster() {
       addToast('Master Inventory location not found', 'error')
       return
     }
-
+    if (busy.current) {
+      addToast('Still saving the last one. Try again in a moment.', 'info')
+      return
+    }
+    busy.current = true
     setProcessingId(acquisition.id)
 
     // Snapshot prior state so undo can restore exactly
@@ -281,8 +287,23 @@ export default function IntakeToMaster() {
     const acqId = acquisition.id
     const productId = acquisition.product_id
     const masterId = masterLocation.id
+    // Show the new numbers at once: the full re-read takes seconds, and until it lands the card would offer the old ones.
+    const showNow = (status, received) => {
+      loadSeq.current++
+      setAllAcquisitions(prev => prev.map(a => a.id === acqId ? { ...a, status, quantity_received: received } : a))
+    }
 
     try {
+      // Someone else may have received or cancelled this order since the page was opened.
+      const now = await fetchAcquisitionState(acqId)
+      if (now.deleted || now.status !== prevStatus || (now.quantity_received || 0) !== prevReceived
+        || now.quantity_purchased !== acquisition.quantity_purchased) {
+        addToast('This order changed since the page was opened. Nothing was received; the list is refreshing.', 'error')
+        loadData()
+        return
+      }
+      const masterBefore = Number((await fetchInventoryRow(productId, masterId))?.quantity) || 0
+
       const qty = parseInt(receivedQty)
       const totalReceived = prevReceived + qty
 
@@ -302,15 +323,30 @@ export default function IntakeToMaster() {
         received_by: null
       })
 
+      const receiveId = receipt?.id || `${acqId}-${totalReceived}`
+
       // Update acquisition status
       await updateAcquisitionStatus(acqId, newStatus, totalReceived)
-      // Show it as received now. The full re-read takes seconds, and until it lands the card would still offer the same units.
-      loadSeq.current++
-      setAllAcquisitions(prev => prev.map(a => a.id === acqId ? { ...a, status: newStatus, quantity_received: totalReceived } : a))
 
       // Update inventory
       const costPerUnit = acquisition.cost_usd / acquisition.quantity_purchased
-      await updateInventory(productId, masterId, qty, costPerUnit)
+      try {
+        await updateInventory(productId, masterId, qty, costPerUnit)
+      } catch (stockErr) {
+        console.error('Stock write failed:', stockErr)
+        // Take the receive back only when Master provably did not change; otherwise a person has to look.
+        const masterAfter = await fetchInventoryRow(productId, masterId).then(r => Number(r?.quantity) || 0, () => null)
+        if (masterAfter === masterBefore) {
+          await updateAcquisitionStatus(acqId, prevStatus, prevReceived)
+          if (receipt?.id) await voidReceipt(receipt.id, `stock write failed, ${qty} units not received`)
+          addToast('Stock could not be saved. Nothing was received, please try again.', 'error')
+        } else {
+          addToast(`Stock may not have saved. Check Master for ${acquisition.product?.name || 'this item'} before receiving it again.`, 'error')
+        }
+        loadData()
+        return
+      }
+      showNow(newStatus, totalReceived)
 
       // Queue for the session digest rather than firing one message per row.
       // Never roll back the receipt if Lark is down.
@@ -335,7 +371,13 @@ export default function IntakeToMaster() {
         console.error('[lark-notify] failed to queue receive:', err)
       }
 
+      let undone = false
       const undo = async () => {
+        if (busy.current) {
+          addToast('Still saving. Try undo again in a moment.', 'info')
+          return
+        }
+        busy.current = true
         // Single-shot. The steps below are not a transaction, so a second
         // click after a mid-way failure would deduct the same units again —
         // the offer is withdrawn before anything is touched and never
@@ -366,6 +408,8 @@ export default function IntakeToMaster() {
           }
 
           await updateInventory(productId, masterId, -qty)
+          undone = true
+          setPendingAllocations(prev => prev.filter(p => p.receiveId !== receiveId))
           // From here a failure leaves a real inconsistency, so say exactly
           // which half survived instead of a generic "undo failed".
           try {
@@ -380,6 +424,7 @@ export default function IntakeToMaster() {
             loadData()
             return
           }
+          showNow(prevStatus, prevReceived)
           addToast('Undone — stock returned and the receipt voided', 'info')
           loadData()
         } catch (err) {
@@ -393,6 +438,7 @@ export default function IntakeToMaster() {
             undo,
           })
         } finally {
+          busy.current = false
           setUndoing(false)
         }
       }
@@ -415,13 +461,15 @@ export default function IntakeToMaster() {
       // still force-allocate via the "Allocate?" toast link if they want
       // (useful for high-value low-qty items like Premium Collections).
       const queueAndOpen = async (opts = {}) => {
+        if (undone) return
         try {
           const suggestion = await computeAllocationSuggestion({ productId, qtyAvailable: qty })
+          if (undone) return
           setPendingAllocations(prev => [
             ...prev,
             // acqId is carried as its own field: it is a UUID, so it cannot be
             // parsed back out of `key` by splitting on '-'.
-            { key: `pa-${acqId}-${Date.now()}`, acqId, product, productId, qtyReceived: qty, suggestion, done: false },
+            { key: `pa-${acqId}-${Date.now()}`, acqId, receiveId, product, productId, qtyReceived: qty, suggestion, done: false },
           ])
           if (opts.openModal) setAllocatorOpen(true)
         } catch (err) {
@@ -451,6 +499,7 @@ export default function IntakeToMaster() {
       console.error('Error processing intake:', error)
       addToast('Failed to process intake', 'error')
     } finally {
+      busy.current = false
       setProcessingId(null)
     }
   }
@@ -876,6 +925,7 @@ function IntakeCard({ acquisition, onReceive, processing }) {
 
   const remaining = acquisition.quantity_purchased - (acquisition.quantity_received || 0)
   const isPartial = acquisition.quantity_received > 0
+  useEffect(() => { setReceiveQty(remaining) }, [remaining])
 
   const handleSubmit = () => {
     if (receiveQty <= 0 || receiveQty > remaining) return

@@ -177,6 +177,10 @@ const colorOf = (path) => {
 // These routes are guarded by /singles in App.jsx, so the sidebar asks the same question.
 const GATE = { '/cards': '/singles', '/cards/scan': '/singles', '/cards/log': '/singles' }
 
+// Where to send someone whose pages have no button on the home page. null = nothing they can open.
+export const firstPage = (hasAccess) =>
+  [...navSections.flatMap(s => s.items.map(i => i.path)), '/product-mapping'].find(p => p !== '/' && hasAccess(GATE[p] || p)) || null
+
 export default function Layout({ children }) {
   // Mobile slide-in state (unchanged) — controls the off-canvas drawer on
   // small screens. Always opens fully expanded; collapsed mode doesn't apply

@@ -50,7 +50,7 @@ export default function QuickSearch({ pages, showStock, collapsed, onExpand, onN
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         // A pop-up or count sheet is open: the scanner belongs to it.
-        if ([...document.querySelectorAll('.fixed.inset-0, [aria-modal="true"]')].some(el => el.getClientRects().length)) return
+        if ([...document.querySelectorAll('.fixed.inset-0, [aria-modal="true"], [data-sheet]')].some(el => el.getClientRects().length)) return
         if (!box.current?.contains(document.activeElement)) cameFrom.current = document.activeElement
         onExpand()
         setTimeout(() => { input.current?.focus(); input.current?.select() }, 0)

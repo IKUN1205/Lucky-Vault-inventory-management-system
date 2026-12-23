@@ -31,6 +31,7 @@ export default function ViewInventory() {
   const [inventory, setInventory] = useState([])
   const [stockState, setStockState] = useState('loading')   // loading | ok | error: a failed read must never look like zero stock
   const stockRequest = useRef(0)
+  const [cardsState, setCardsState] = useState('loading')   // same, for singles and slabs
   const [pricesByProduct, setPricesByProduct] = useState({})
   // Product thumbnails now come from the shared <ProductThumb> component
   // (backed by the module-cached useProductImages hook) — the fetch/guard/
@@ -124,6 +125,7 @@ export default function ViewInventory() {
   // sellable slabs and 1300+ singles rows, so an unpaged SELECT stops at the
   // ~1000-row PostgREST cap and every room's card count comes out short.
   const loadCardsByLocation = async () => {
+    setCardsState('loading')
     try {
       const slabCols = (extras) => `
           id, item_name, grading_company, cert_number, market_price_usd, lv_price_usd,
@@ -185,8 +187,10 @@ export default function ViewInventory() {
       }
       setSinglesByLoc(sg)
       setSlabsByLoc(sl)
+      setCardsState('ok')
     } catch (err) {
       console.error('[ViewInventory] loadCardsByLocation failed:', err)
+      setCardsState('error')
     }
   }
 
@@ -448,6 +452,13 @@ export default function ViewInventory() {
         </div>
       )}
 
+      {cardsState === 'error' && (
+        <div role="alert" className="card mb-6 flex flex-wrap items-center justify-between gap-3 border-red-500/50">
+          <p className="text-red-300">Singles and slabs did not load, so a card search may miss them.</p>
+          <button type="button" className="btn btn-primary" onClick={loadCardsByLocation}>Try again</button>
+        </div>
+      )}
+
       {/* Summary */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <div className="card text-center">
@@ -602,9 +613,9 @@ export default function ViewInventory() {
         )
       })}
 
-      {locationNames.length === 0 && stockState === 'loading' && <div className="flex justify-center py-12"><div className="spinner"></div></div>}
+      {locationNames.length === 0 && (stockState === 'loading' || (searching && cardsState === 'loading')) && <div className="flex justify-center py-12"><div className="spinner"></div></div>}
 
-      {locationNames.length === 0 && stockState === 'ok' && (
+      {locationNames.length === 0 && stockState === 'ok' && (!searching || cardsState === 'ok') && (
         <div className="card text-center py-12">
           <Package className="mx-auto text-gray-600 mb-4" size={48} />
           <p className="text-gray-400">{searching ? `Nothing matches "${searchTerm.trim()}"` : 'No inventory found'}</p>
