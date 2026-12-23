@@ -336,9 +336,18 @@ export default function IntakeToMaster() {
         console.error('Stock write failed:', stockErr)
         // Take the receive back only when Master provably did not change; otherwise a person has to look.
         const masterAfter = await fetchInventoryRow(productId, masterId).then(r => Number(r?.quantity) || 0, () => null)
+        let takenBack = false
         if (masterAfter === masterBefore) {
-          await updateAcquisitionStatus(acqId, prevStatus, prevReceived)
-          if (receipt?.id) await voidReceipt(receipt.id, `stock write failed, ${qty} units not received`)
+          try {
+            // Receipt first: if this stops halfway the order stays closed, so nobody can receive it twice.
+            if (receipt?.id) await voidReceipt(receipt.id, `stock write failed, ${qty} units not received`)
+            await updateAcquisitionStatus(acqId, prevStatus, prevReceived)
+            takenBack = true
+          } catch (backErr) {
+            console.error('Taking the receive back failed:', backErr)
+          }
+        }
+        if (takenBack) {
           addToast('Stock could not be saved. Nothing was received, please try again.', 'error')
         } else {
           addToast(`Stock may not have saved. Check Master for ${acquisition.product?.name || 'this item'} before receiving it again.`, 'error')
@@ -925,7 +934,6 @@ function IntakeCard({ acquisition, onReceive, processing }) {
 
   const remaining = acquisition.quantity_purchased - (acquisition.quantity_received || 0)
   const isPartial = acquisition.quantity_received > 0
-  useEffect(() => { setReceiveQty(remaining) }, [remaining])
 
   const handleSubmit = () => {
     if (receiveQty <= 0 || receiveQty > remaining) return
@@ -1008,7 +1016,7 @@ function IntakeCard({ acquisition, onReceive, processing }) {
             </div>
           ) : (
             <button
-              onClick={() => setShowConfirm(true)}
+              onClick={() => { setReceiveQty(remaining); setShowConfirm(true) }}
               className="btn btn-primary"
             >
               <Package size={20} />
