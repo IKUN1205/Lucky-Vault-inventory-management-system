@@ -28,7 +28,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { requireSession } from './_lib/session.js'
-import { postText, roomDiscordWebhook } from './_lib/notify.js'
+import { countOnDiscordOnly, postText, roomDiscordWebhook } from './_lib/notify.js'
 
 export const config = {
   // Inventory reversal in retract mode iterates over every item — still
@@ -334,8 +334,9 @@ export default async function handler(req, res) {
     deltasReversed: mode === 'retract' ? deltasReversed : undefined,
   })
 
-  const mainWebhook = process.env.LARK_WEBHOOK_URL
-  const roomWebhook = getRoomWebhook(count.location?.name)
+  const discordOnly = countOnDiscordOnly(count.location?.name)
+  const mainWebhook = discordOnly ? null : process.env.LARK_WEBHOOK_URL
+  const roomWebhook = discordOnly ? null : getRoomWebhook(count.location?.name)
   const larkResults = []
   if (mainWebhook) larkResults.push({ target: 'main', ...(await sendLark(mainWebhook, text)) })
   if (roomWebhook) larkResults.push({ target: 'room', ...(await sendLark(roomWebhook, text)) })

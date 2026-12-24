@@ -42,7 +42,7 @@
 //                                            (Gary 2026-12-08: stream counts / undo / delete also go
 //                                             there, on top of the Lark room group; see _lib/notify.js)
 
-import { postDiscordEmbed, postText, roomDiscordWebhook, storefrontWebhook } from './_lib/notify.js'
+import { countOnDiscordOnly, postDiscordEmbed, postText, roomDiscordWebhook, storefrontWebhook } from './_lib/notify.js'
 
 // Carrier → tracking URL template. Keep keys in sync with the dropdown in
 // PurchasedItems.jsx. "Other" / unknown carriers fall back to 17track which
@@ -319,8 +319,9 @@ async function handleStreamCount(body, res) {
     return res.status(200).json({ ok: true, skipped: 'no sales or discrepancies' })
   }
 
-  const mainWebhook = process.env.LARK_WEBHOOK_URL
-  const roomWebhook = getRoomWebhook(body.roomName)
+  const discordOnly = countOnDiscordOnly(body.roomName)
+  const mainWebhook = discordOnly ? null : process.env.LARK_WEBHOOK_URL
+  const roomWebhook = discordOnly ? null : getRoomWebhook(body.roomName)
 
   const sends = []
   if (mainWebhook) {
@@ -372,8 +373,9 @@ async function handleStreamCount(body, res) {
 // landed in the audit history but the original Lark already went out.
 // We send a short "ignore the previous message" follow-up.
 async function handleStreamCountUndone(body, res) {
-  const mainWebhook = process.env.LARK_WEBHOOK_URL
-  const roomWebhook = getRoomWebhook(body.roomName)
+  const discordOnly = countOnDiscordOnly(body.roomName)
+  const mainWebhook = discordOnly ? null : process.env.LARK_WEBHOOK_URL
+  const roomWebhook = discordOnly ? null : getRoomWebhook(body.roomName)
 
   const text = buildStreamCountUndone(body)
 

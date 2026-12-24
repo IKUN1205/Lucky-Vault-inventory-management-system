@@ -42,6 +42,15 @@ export function roomDiscordWebhook(roomName) {
   return typeof url === 'string' && isDiscordWebhook(url) ? url : null
 }
 
+// Gary 2026-12-24: Packheads stream count messages (count, Undo, delete) moved from Lark to Discord.
+// Rooms listed here get no Lark copy, neither the main-group brief nor the room group. Lark stays the
+// fallback while the room has no Discord webhook, so a count is never dropped.
+const COUNT_DISCORD_ONLY = ['packheads']
+export function countOnDiscordOnly(roomName) {
+  const n = String(roomName || '').toLowerCase()
+  return COUNT_DISCORD_ONLY.some(k => n.includes(k)) && !!roomDiscordWebhook(roomName)
+}
+
 function splitForDiscord(text) {
   const out = []
   let cur = ''
