@@ -28,11 +28,17 @@ export const printingsConflict = (a, b) => {
   if ([a, b].every(x => x === 'HOLO' || x === 'FOIL')) return false     // two words for foil
   return a !== 'UNL' && b !== 'UNL'
 }
+// 'Unlimited' and 'Unlimited Holofoil' are both UNL: a Normal label must not take the holo one, nor a Holo label the plain one.
+const finishConflict = (row, printing) => {
+  if (rowPrinting(row) !== 'UNL') return false
+  const holo = /PRINTING=\s*Unl[^·]*holo/i.test(row.notes)
+  return (printing === 'NORMAL' && holo) || (printing === 'HOLO' && !holo)
+}
 // The rows a scan of that printing may take: rows that say so, else rows that do not contradict it. Never another printing's row.
 export const rowsOfPrinting = (rows, printing) => {
   if (!printing) return rows
   const same = rows.filter(r => rowPrinting(r) === printing)
-  return same.length ? same : rows.filter(r => !printingsConflict(rowPrinting(r), printing))
+  return same.length ? same : rows.filter(r => !printingsConflict(rowPrinting(r), printing) && !finishConflict(r, printing))
 }
 // The label text again, for a second lookup of the same card.
 export const labelText = (id, printing) => (printing ? `${id}-${{ HOLO: 'H', NORMAL: 'N' }[printing] || printing}` : `${id}`)
