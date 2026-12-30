@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { fetchSingleByIdentifier, fetchCardSets, updateSingle } from '../lib/supabase'
+import { labelId, labelPrinting } from '../lib/stockCheck'
 import { ToastContainer, useToast } from '../components/Toast'
 import SellSingleModal from '../components/SellSingleModal'
 import QuickIntakeModal from '../components/QuickIntakeModal'
@@ -117,14 +118,15 @@ export default function SinglesScan() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    const trimmed = cert.trim()
+    const scanned = cert.trim()
+    const trimmed = labelPrinting(scanned) ? labelId(scanned) : scanned     // 84665-1ST: the id, the printing only picks the row
     if (!trimmed) {
       refocus()
       return
     }
     setProcessing(true)
     try {
-      const existing = await fetchSingleByIdentifier(trimmed)
+      const existing = await fetchSingleByIdentifier(scanned)
 
       if (mode === 'check') {
         // READ-ONLY price check — DB row (market/qty/location) + the singles

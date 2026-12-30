@@ -185,6 +185,7 @@ export default function PlatformSales() {
   }, [addToast, expectedRoomName])
 
   const addOrIncrementSingle = useCallback((single) => {
+    if (single.label_missing) { addToast(`${single.card_name}: no ${single.label_printing} copy on the books, only another printing / 账上没有这个版本`, 'error'); return }
     if (single.status === 'sold') { addToast('Already sold', 'error'); return }
     if (single.status !== 'in_inventory' && single.status !== 'listed') {
       addToast(`Status "${single.status}" — can't sell from here`, 'error'); return

@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, MapPin, Play, ScanLine, Search } f
 import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, STOCK_PENDING_TAG, STORE_MOVE_TAG, supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
-import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, storeWaitsFor, submitZones, resultCsv, zoneLabel, zoneRank, zoneMax, zoneState } from '../lib/stockCheck'
+import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, storeWaitsFor, submitZones, resultCsv, zoneLabel, zoneRank, zoneMax, zoneState, labelPrinting, rowPrinting } from '../lib/stockCheck'
 
 // Stock Check: John scans the singles zone by zone (Pokemon, One Piece, Dragon Ball). Inventory: A1..N5, the game zones and Unsorted. Store: one big zone.
 // Where he scans a card is where the system says it is. He can submit the zones he has finished at any time:
@@ -1561,16 +1561,16 @@ function MoveToStore({ user }) {
   }
 
   const onScan = () => {
-    const id = labelId(code)
+    const id = labelId(code), printing = labelPrinting(code)
     setCode('')
     if (!id) return
     const key = ++seq.current
     setLines(ls => [{ key, id, name: '', state: 'working', note: '' }, ...ls].slice(0, 100))
     run(async () => {
       try {
-        const res = await moveStockBetweenRooms({ tcgId: id, fromLocationId: INVENTORY_ROOM, toLocationId: STORE_ROOM, qty: 1, currentUserId: user?.id })
+        const res = await moveStockBetweenRooms({ tcgId: id, fromLocationId: INVENTORY_ROOM, toLocationId: STORE_ROOM, qty: 1, currentUserId: user?.id, printing })
         const zone = res.zones?.length ? `, out of ${res.zones.join(' ')}` : ''
-        setLine(key, { state: 'moved', at: Date.now(), zones: res.zones || [], name: cardName(res.card), note: `${res.left} left in Inventory${zone}${res.zoneNote ? `. ${res.zoneNote}` : ''} / 后面还剩 ${res.left} 张` })
+        setLine(key, { state: 'moved', at: Date.now(), printing: rowPrinting(res.card), zones: res.zones || [], name: cardName(res.card), note: `${res.left} left in Inventory${zone}${res.zoneNote ? `. ${res.zoneNote}` : ''} / 后面还剩 ${res.left} 张` })
       } catch (err) {
         setLine(key, { state: 'failed', note: err.message || String(err) })
       }
@@ -1584,7 +1584,7 @@ function MoveToStore({ user }) {
       try {
         // A count since the move has set the zones: the copy goes back with no zone, and Put cards in a zone can place it.
         const backToZones = await countSince(l.at, INVENTORY_ROOM) ? [] : l.zones
-        const res = await moveStockBetweenRooms({ tcgId: l.id, fromLocationId: STORE_ROOM, toLocationId: INVENTORY_ROOM, qty: 1, currentUserId: user?.id, backToZones })
+        const res = await moveStockBetweenRooms({ tcgId: l.id, fromLocationId: STORE_ROOM, toLocationId: INVENTORY_ROOM, qty: 1, currentUserId: user?.id, backToZones, printing: l.printing })
         setLine(l.key, { state: 'undone', note: `back in Inventory${res.zoneNote ? `. ${res.zoneNote}` : ''} / 已回后面，门店还剩 ${res.left} 张` })
       } catch (err) {
         setLine(l.key, { state: 'moved', noUndo: true, note: `Undo failed, it may have gone through: find this card and check both rooms. ${err.message || err} / 撤销失败，可能已经移了，请搜这张卡核对两边` })
@@ -1698,7 +1698,7 @@ function FindCard({ addToast, user }) {
     const seq = ++searchSeq.current     // a newer search wins, whichever answer arrives first
     setBusy(true)
     try {
-      const match = (base) => (/^\d+$/.test(term) ? base.eq('tcg_id', term) : base.ilike('card_name', `%${term}%`)).order('id')
+      const match = (base) => (/^\d+$/.test(term) || labelPrinting(term) ? base.eq('tcg_id', labelPrinting(term) ? labelId(term) : term) : base.ilike('card_name', `%${term}%`)).order('id')
       const rowsQuery = () => match(supabase.from('singles')
         .select('tcg_id, card_name, card_number, language, quantity, location_id, location:locations(name)')
         .in('brand', STOCK_BRANDS).neq('status', 'sold').eq('deleted', false).gt('quantity', 0).not('tcg_id', 'is', null))

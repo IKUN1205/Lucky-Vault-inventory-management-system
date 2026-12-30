@@ -8,6 +8,7 @@ import {
   fetchSinglesAtLocation, fetchSlabsAtLocation,
   searchProductsForStorefront, searchSinglesForStorefront, searchSlabsForStorefront,
 } from '../lib/supabase'
+import { rowsOfPrinting } from '../lib/stockCheck'
 import { ToastContainer, useToast } from '../components/Toast'
 import Instructions from '../components/Instructions'
 import ProductThumb from '../components/ProductThumb'
@@ -275,7 +276,7 @@ export default function MovedInventory() {
       const frontId = await getFrontStoreLocationId()
       // A row with no TCG ID can only be that row: it was picked by hand.
       order = picked.tcg_id
-        ? mysterySourceRows(await fetchLiveSinglesByTcgId(picked.tcg_id), mysterySource, frontId, SINGLES_INVENTORY_ROOM_ID)
+        ? mysterySourceRows(rowsOfPrinting(await fetchLiveSinglesByTcgId(picked.tcg_id), picked.label_printing), mysterySource, frontId, SINGLES_INVENTORY_ROOM_ID)
         : [picked]
     } catch (err) {
       addToast(`Lookup failed: ${err.message || err}`, 'error')
@@ -291,7 +292,7 @@ export default function MovedInventory() {
       if (!confirm(`${picked.card_name}: no copy left in ${where} on the books. You have the card in hand? OK = sell it and record it for checking (no room is deducted).
 ${where} 账上没有这张。手上有这张卡吗？确定 = 照卖，记下来等核对（不扣任何库）。`)) return
       if (!mysteryRef.current) return     // switched to Move while asking: the cart was cleared
-      const key = `single-pending-${picked.tcg_id}`
+      const key = `single-pending-${picked.tcg_id}${picked.label_printing ? `-${picked.label_printing}` : ''}`
       setCart(prev => {
         const existing = prev.find(c => c.key === key)
         if (existing) return prev.map(c => (c.key !== key ? c : { ...c, quantity: c.quantity + 1, ...(c.price_is_ref && c.unit_ref_price != null ? { sale_price: String(Math.round(c.unit_ref_price * (c.quantity + 1) * 100) / 100) } : {}) }))
@@ -334,6 +335,12 @@ ${where} 账上没有这张。手上有这张卡吗？确定 = 照卖，记下�
   const addSingleToCart = async (single, quantity = 1) => {
     if (!single) return
     if (mysteryGame) return addMysterySingle(single)
+    // The label names the printing: the row of that printing in the FROM room, not the biggest row of the id anywhere.
+    if (single.label_printing) {
+      const here = rowsOfPrinting(singlesAtFrom.filter(s => s.tcg_id === single.tcg_id), single.label_printing)[0]
+      if (!here) { addToast(`${single.card_name}: no ${single.label_printing} copy at the source location / 这里账上没有这个版本`, 'error'); return }
+      single = here
+    }
     const stockRow = singlesAtFrom.find(s => s.id === single.id)
     if (!stockRow) {
       const block = await onlineOrderBlock(single.tcg_id, 1, single.card_name).catch(() => null)

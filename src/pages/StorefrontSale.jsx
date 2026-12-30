@@ -408,7 +408,7 @@ export default function StorefrontSale() {
   // Gary 2026-11-05: Front Store short means the copy is moved from Inventory to Front Store at checkout, then sold (Will 12/29).
   // If Inventory can't cover it either, the sale still goes through and waits on Stock Check.
   const addStockPending = (single) => {
-    const key = `single_pending-${single.tcg_id}`
+    const key = `single_pending-${single.tcg_id}${single.label_printing ? `-${single.label_printing}` : ''}`
     setCart(prev => {
       const i = prev.findIndex(l => l.key === key)
       if (i >= 0) {
@@ -471,7 +471,7 @@ export default function StorefrontSale() {
         frontId = await getFrontStoreLocationId()
         // A pick from manual search can be any room's row: Front Store still goes first.
         if (single.location_id !== frontId && single.tcg_id) {
-          const r = await lookupScannedCode(single.tcg_id, { preferLocationId: frontId })
+          const r = await lookupScannedCode(`${single.tcg_id}${single.label_printing ? `-${single.label_printing}` : ''}`, { preferLocationId: frontId })
           if (r.kind === 'single' && r.single.status !== 'sold') single = r.single
         }
       } catch (err) {
@@ -482,7 +482,7 @@ export default function StorefrontSale() {
     const available = single.quantity || 1
     const existing = cart.find(l => l.kind === 'single' && l.single.id === single.id)
     if (!soldOverride) {
-      const frontHas = single.location_id === frontId ? (Number(single.quantity) || 0) : 0
+      const frontHas = single.location_id === frontId && !single.label_missing ? (Number(single.quantity) || 0) : 0
       if ((existing?.quantity || 0) + 1 > frontHas) {
         addStockPending(single)
         return
@@ -2772,7 +2772,7 @@ function CartRow({ line, onUpdate, onRemove, disabled, priceMode }) {
   } else if (line.kind === 'single') {
     const setLine = line.single.set?.name ? ` · ${line.single.set.name}` : ''
     title = `${line.single.card_name}${line.single.card_number ? ` #${line.single.card_number}` : ''}`
-    sub = `${line.single.condition || 'raw'}${setLine} · TCG ${line.single.tcg_id}`
+    sub = `${line.single.condition || 'raw'}${setLine} · TCG ${line.single.tcg_id}${line.single.label_printing ? ` · ${line.single.label_printing}` : ''}`
     // stock_adjust lines were confirmed-over-scanned (physical copies in
     // hand beyond app stock) — let the qty stay above the app's count.
     available = (line.stock_adjust || line.sold_override)
@@ -2785,7 +2785,7 @@ function CartRow({ line, onUpdate, onRemove, disabled, priceMode }) {
     qtyEditable = true
   } else if (line.kind === 'single_pending') {
     title = `${line.source.card_name}${line.source.card_number ? ` #${line.source.card_number}` : ''}`
-    sub = `⚠ Front Store has no more · checkout moves it from Inventory to the store, then sells it · TCG ${line.source.tcg_id}`
+    sub = `⚠ Front Store has no more · checkout moves it from Inventory to the store, then sells it · TCG ${line.source.tcg_id}${line.source.label_printing ? ` · ${line.source.label_printing}` : ''}`
     available = 999
     qtyEditable = true
   } else if (line.kind === 'slab_manual') {

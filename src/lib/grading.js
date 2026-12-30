@@ -2,6 +2,8 @@
 // A Roca batch with labels comes back from Kevin; each label is scanned as 'grading' (Kevin keeps it) or 'stock'
 // (goes into TCGplayer Singles, zone Unsorted, by the intake script afterwards). The label barcode is the TCGplayer id only.
 
+import { rowPrinting } from './stockCheck.js'
+
 export const DECISIONS = ['grading', 'stock']
 export const DECISION_LABEL = { grading: 'Grading (Kevin)', stock: 'Stock / 入库' }
 
@@ -13,8 +15,11 @@ export const variantLabel = (c) => [c.printing, c.condition, c.language].filter(
 //   { kind: 'choose', options }       the id is in the batch in two or more printings / conditions: the person picks one of those not
 //                                     scanned yet, or 'none of these' (one more than the batch has); options = [{ key, label, card, left }]
 //   { kind: 'extra', reason }         nothing left to mark: 'not_in_batch' (id not in the batch) or 'more_than_batch' (all its copies already scanned)
-export function planScan(cards, id) {
-  const all = cards.filter(c => c.tcg_id === id)
+// printing (from a label like 84665-1ST): only the cards of that printing, when the batch has any.
+export function planScan(cards, id, printing = null) {
+  const ofId = cards.filter(c => c.tcg_id === id)
+  const named = printing ? ofId.filter(c => rowPrinting({ notes: `PRINTING=${c.printing || ''}` }) === printing) : []
+  const all = named.length ? named : ofId
   if (all.length === 0) return { kind: 'extra', reason: 'not_in_batch' }
   const left = all.filter(c => !c.decision).sort((a, b) => a.seq - b.seq)
   if (left.length === 0) return { kind: 'extra', reason: 'more_than_batch' }

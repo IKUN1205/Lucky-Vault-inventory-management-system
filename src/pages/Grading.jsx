@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, ScanLine, Undo2 } from 'lucide-rea
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
-import { labelId } from '../lib/stockCheck'
+import { labelId, labelPrinting } from '../lib/stockCheck'
 import { DECISION_LABEL, REASON_LABEL, batchSummary, planScan, variantLabel } from '../lib/grading'
 import { PutAway } from './StockCheck'
 
@@ -128,12 +128,12 @@ export default function Grading() {
     addToast(`${id}: ${REASON_LABEL[reason]} — recorded`, 'error')
   }
 
-  const processScan = async (b, id, decision) => {
+  const processScan = async (b, id, decision, printing = null) => {
     try {
       await loadPromise.current
       if (loadedRef.current !== b) throw new Error('batch changed before it was saved')
       for (let attempt = 0; attempt < 2; attempt++) {
-        const p = planScan(cardsRef.current, id)
+        const p = planScan(cardsRef.current, id, printing)
         if (p.kind === 'extra') { await addExtra(b, id, p.reason, decision); return }
         let card = p.card
         if (p.kind === 'choose') {
@@ -161,7 +161,7 @@ export default function Grading() {
     setScan('')
     const id = labelId(raw)
     if (!/^\d+$/.test(id)) { addToast(`"${raw}" is not a label number`, 'error'); focus(); return }
-    enqueue(() => processScan(batchId, id, mode))
+    enqueue(() => processScan(batchId, id, mode, labelPrinting(raw)))
   }
 
   // Take back one scan of this screen (a card or a recorded extra).

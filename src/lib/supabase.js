@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { isLedgerRoomName } from './countRooms.js'
 import { isBreakableBox, packSiblingRows, pinnedPackIds } from './countSiblings.js'
 import { postJson } from './apiSession.js'
-import { STOCK_BRANDS, STORE_ZONE, isStoreZone, UNSORTED, ZONES, isBatchZone, labelId, zoneRank } from './stockCheck.js'
+import { STOCK_BRANDS, STORE_ZONE, isStoreZone, UNSORTED, ZONES, isBatchZone, labelId, labelPrinting, printingsConflict, rowPrinting, rowsOfPrinting, PRINTING_NAME, zoneRank } from './stockCheck.js'
 
 // No fallback project. Until 2026-10-02 a missing env var silently fell back to the OLD project (dqreqevbjszercgackuc,
 // retired by the 9/12 switch), so a build or a local dev server without the variables wrote the company's counts into a
@@ -2112,7 +2112,8 @@ export const softDeleteSingle = async (id, deletedById, reason = null) => {
 export const fetchSinglesByIdentifier = async (idString) => {
   const trimmed = (idString || '').trim()
   if (!trimmed) return []
-  const safe = trimmed.replace(/[^A-Za-z0-9_-]/g, '')
+  const printing = labelPrinting(trimmed)     // a label like 84665-1ST: that id, and no row of another printing
+  const safe = (printing ? labelId(trimmed) : trimmed).replace(/[^A-Za-z0-9_-]/g, '')
   if (!safe) return []
   const { data, error } = await supabase
     .from('singles')
@@ -2134,7 +2135,7 @@ export const fetchSinglesByIdentifier = async (idString) => {
   // and every scan of a re-intaken card reports "already sold" at the
   // register while the live row sits in inventory (storefront 8/3).
   const rank = (r) => r.status === 'in_inventory' ? 0 : r.status === 'listed' ? 1 : 2
-  return (data || []).sort((a, b) =>
+  return [...rowsOfPrinting(data || [], printing)].sort((a, b) =>
     rank(a) - rank(b) ||
     (Number(b.quantity) || 0) - (Number(a.quantity) || 0) ||
     String(a.created_at || '').localeCompare(String(b.created_at || '')))
@@ -2627,8 +2628,9 @@ const _moveZones = async ({ tcgId, fromLocationId, toLocationId, qty, userId, br
 }
 
 // zones: false leaves the zone records to the caller (the register: the copy goes from the Inventory zone to the customer, no showcase gains it).
+// printing: from the label; only a row of that printing moves. A row never joins a row of another printing.
 // An error with partial = true means copies may already have left the from room: do not deduct that room again.
-export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationId, qty, currentUserId, backToZones, mode = 'stock_check', zones: withZones = true }) => {
+export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationId, qty, currentUserId, backToZones, mode = 'stock_check', zones: withZones = true, printing = null }) => {
   const partial = (message) => Object.assign(new Error(message), { partial: true })
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('Enter how many copies to move')
   if (fromLocationId === toLocationId) throw new Error('That is the same room')
@@ -2638,13 +2640,15 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
     if (error) throw error
     return data || []
   }
-  const [from, to] = [await rowsAt(fromLocationId), await rowsAt(toLocationId)]
+  const from = rowsOfPrinting(await rowsAt(fromLocationId), printing)
+  const allTo = await rowsAt(toLocationId)
   if (from.reduce((n, r) => n + (Number(r.quantity) || 0), 0) < qty) {
     const block = await onlineOrderBlock(tcgId, qty, from[0]?.card_name)
     if (block) throw new Error(block)
   }
-  if (!from.length) throw new Error('None of this card in this room / 这边没有这张')
+  if (!from.length) throw new Error(`None of this card${printing ? ` (${PRINTING_NAME[printing]})` : ''} in this room / 这边没有这张`)
   if (from.length !== 1) throw new Error(`${from.length} stock rows for this card here: ask Gary`)
+  const to = rowsOfPrinting(allTo, rowPrinting(from[0]))
   if (to.length > 1) throw new Error(`${to.length} stock rows for this card in the other room: ask Gary`)
   const s = from[0], d = to[0]
   if (s.form === 'graded') throw new Error('Graded cards do not move here')
@@ -2685,7 +2689,7 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
     let arrived = null
     try {
       const after = await rowsAt(toLocationId)
-      arrived = after.reduce((n, r) => n + (Number(r.quantity) || 0), 0) - (d?.quantity || 0)
+      arrived = after.reduce((n, r) => n + (Number(r.quantity) || 0), 0) - allTo.reduce((n, r) => n + (Number(r.quantity) || 0), 0)
     } catch { /* unknown, handled below */ }
     if (arrived === null || arrived !== 0) throw partial(`${err.message}. Check this card in both rooms before moving it again: tell Gary (row ${s.id})`)
     const { data: back, error: backErr } = await supabase.from('singles')
@@ -4340,13 +4344,16 @@ export const lookupScannedCode = async (code, { preferLocationId = null } = {}) 
       .limit(50)
     if (error) throw error
     if (liveRows && liveRows.length > 0) {
+      // The label names the printing: only rows of that printing. None live = still this card, marked label_missing, so no caller takes another printing's row.
+      const printing = labelPrinting(trimmed)
+      const fitting = rowsOfPrinting(liveRows, printing)
       const atPref = (s) => preferLocationId && s.location_id === preferLocationId ? 0 : 1
       const rank = (s) => s.status === 'in_inventory' ? 0 : 1
-      const sorted = [...liveRows].sort((a, b) =>
+      const sorted = [...(fitting.length ? fitting : liveRows)].sort((a, b) =>
         atPref(a) - atPref(b) ||
         rank(a) - rank(b) ||
         (Number(b.quantity) || 0) - (Number(a.quantity) || 0))
-      return { kind: 'single', single: sorted[0] }
+      return { kind: 'single', single: printing ? { ...sorted[0], label_printing: printing, label_missing: !fitting.length } : sorted[0] }
     }
     const { data: rows, error: restErr } = await supabase
       .from('singles')
@@ -4861,7 +4868,8 @@ export const searchProductsForStorefront = async (q, limit = 20) => {
 // Singles by partial card name / card_number / tcg_id. Only returns rows
 // currently sellable (in_inventory or listed, not deleted, qty > 0).
 export const searchSinglesForStorefront = async (q, limit = 20) => {
-  const term = String(q || '').trim()
+  const typed = String(q || '').trim()
+  const term = labelPrinting(typed) ? labelId(typed) : typed
   if (term.length < 2) return []
   const pattern = `%${term}%`
   const { data, error } = await supabase
@@ -5483,9 +5491,16 @@ export const fetchLiveSinglesByTcgId = async (tcgId) => {
 export const STOCK_PENDING_TAG = '[stock-pending]'
 export const SINGLES_INVENTORY_ROOM_ID = '6d89a23e-c250-4dcd-81cf-2b4dd26c7592'
 
+// Written on a sale whose label named the printing, and read again when that sale is deducted.
+const _labelNote = (tcgId, printing) => `[label ${tcgId}-${printing}]`
+const _notedPrinting = (saleNotes) => String(saleNotes || '').match(/\[label \d+-(1ST|UNL|HOLO|RH)\]/)?.[1] || null
+
 const _bookStockPendingLine = async ({ source, quantity, salePrice, paymentMethodId, cashierId, transactionId, saleDate, txMeta = {}, frontStoreId, saleNotes, summary, mysteryRoom, mysteryBatch }) => {
   const qty = Math.max(1, Number(quantity) || 1)
-  return await _recoverSoldSingle(source, qty, {
+  const printing = source.label_printing || null
+  // The sold row says the printing on the label, not the one of the row it was cloned from.
+  const src = printing && rowPrinting(source) !== printing ? { ...source, notes: `Sold by its label · PRINTING=${PRINTING_NAME[printing]}` } : source
+  return await _recoverSoldSingle(src, qty, {
     location_id: frontStoreId,
     sale_price_usd: Number(salePrice) || 0,
     sale_channel: 'in_person',
@@ -5502,7 +5517,7 @@ const _bookStockPendingLine = async ({ source, quantity, salePrice, paymentMetho
     ...(mysteryRoom ? { mystery_room: mysteryRoom } : {}),   // Mystery Game only (2026-11-18)
     ...(mysteryBatch ? { mystery_batch: mysteryBatch } : {}),   // Mystery Game only (2026-11-19)
   }, {
-    saleNotes: saleNotes || `${STOCK_PENDING_TAG} Neither Front Store nor Inventory could cover this at the register, so no room was deducted. Waiting for John or Gary. Cost is blank until then.`,
+    saleNotes: (saleNotes || `${STOCK_PENDING_TAG} Neither Front Store nor Inventory could cover this at the register, so no room was deducted. Waiting for John or Gary. Cost is blank until then.`) + (printing ? ` ${_labelNote(source.tcg_id, printing)}` : ''),
     summary: summary || `Sold ${qty} ${source.card_name} at the register: Front Store short`,
   })
 }
@@ -5529,7 +5544,7 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
   try {
     moved = await moveStockBetweenRooms({
       tcgId: source.tcg_id, fromLocationId: SINGLES_INVENTORY_ROOM_ID, toLocationId: frontStoreId, qty,
-      currentUserId: cashierId || null, mode: 'register', zones: false,
+      currentUserId: cashierId || null, mode: 'register', zones: false, printing: source.label_printing || null,
     })
     if (!moved.destId) throw Object.assign(new Error('the Front Store row is unknown'), { partial: true })
   } catch (err) {
@@ -5539,6 +5554,7 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
     }
     return await deductFrom(await bookPending(), SINGLES_INVENTORY_ROOM_ID, 'the register automatically')
   }
+  const soldNote = `${STORE_MOVE_TAG} Front Store had no more: ${qty} moved from Inventory at the register, then sold.${source.label_printing ? ` ${_labelNote(source.tcg_id, source.label_printing)}` : ''}`
   void _storeSaleZone(moved.card, qty, cashierId)   // the copy left Inventory: its zone record follows, not awaited
 
   try {
@@ -5546,7 +5562,7 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
       sale_price_usd: Number(salePrice) || 0,
       sale_channel: 'in_person',
       sale_date: saleDate,
-      sale_notes: `${STORE_MOVE_TAG} Front Store had no more: ${qty} moved from Inventory at the register, then sold.`,
+      sale_notes: soldNote,
       sold_by_id: cashierId || null,
       payment_method_id: paymentMethodId || null,
       transaction_id: transactionId,
@@ -5561,7 +5577,7 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
     for (let i = 0; i < 2; i++) {
       await new Promise(resolve => setTimeout(resolve, 1500))
       const { data: written, error: lookErr } = await supabase.from('singles').select('*')
-        .eq('transaction_id', transactionId).eq('tcg_id', source.tcg_id).eq('status', 'sold').like('sale_notes', `${STORE_MOVE_TAG}%`).limit(1)
+        .eq('transaction_id', transactionId).eq('tcg_id', source.tcg_id).eq('status', 'sold').eq('sale_notes', soldNote).limit(1)
       if (written?.length) return written[0]
       looked = !lookErr
     }
@@ -5601,14 +5617,14 @@ export const listStockPendingSales = async (inventoryLocationId) => {
   const inInventory = new Map()
   for (let i = 0; i < ids.length; i += 100) {
     const { data: rows, error: e2 } = await supabase
-      .from('singles').select('id, tcg_id, quantity')
+      .from('singles').select('id, tcg_id, quantity, notes')
       .eq('location_id', inventoryLocationId).eq('status', 'in_inventory').eq('deleted', false).gt('quantity', 0)
       .in('tcg_id', ids.slice(i, i + 100)).order('id').limit(1000)
     if (e2) throw e2
     // The deduction takes one row, so what can be deducted is the largest row.
-    for (const r of rows || []) inInventory.set(r.tcg_id, Math.max(inInventory.get(r.tcg_id) || 0, Number(r.quantity) || 0))
+    for (const r of rows || []) inInventory.set(r.tcg_id, [...(inInventory.get(r.tcg_id) || []), r])
   }
-  return (data || []).map(r => ({ ...r, inventory_qty: inInventory.get(r.tcg_id) || 0 }))
+  return (data || []).map(r => ({ ...r, inventory_qty: Math.max(0, ...rowsOfPrinting(inInventory.get(r.tcg_id) || [], _notedPrinting(r.sale_notes)).map(x => Number(x.quantity) || 0)) }))
 }
 
 // action: 'deduct' takes the copies out of Inventory, 'none' leaves stock alone.
@@ -5619,9 +5635,10 @@ export const resolveStockPending = async (row, action, inventoryLocationId, user
   }
   const who = user?.name || 'someone'
   const today = new Date().toLocaleDateString('en-CA')
-  const done = action === 'deduct'
+  const printing = _notedPrinting(row.sale_notes)
+  const done = (action === 'deduct'
     ? `[stock-confirmed] Deducted from Inventory by ${who} on ${today}.`
-    : `[stock-not-deducted] ${who} chose not to deduct any room on ${today}.`
+    : `[stock-not-deducted] ${who} chose not to deduct any room on ${today}.`) + (printing ? ` ${_labelNote(row.tcg_id, printing)}` : '')
   // Claim first: two people pressing at once must not both deduct.
   const { data: claimed, error: claimErr } = await supabase
     .from('singles').update({ sale_notes: done })
@@ -5641,8 +5658,8 @@ export const resolveStockPending = async (row, action, inventoryLocationId, user
     .eq('tcg_id', row.tcg_id).eq('location_id', inventoryLocationId).eq('status', 'in_inventory').eq('deleted', false).gt('quantity', 0)
     .order('quantity', { ascending: false }).order('id').limit(20)
   if (readErr) await giveBack(readErr.message)
-  const inv = (rows || []).find(r => Number(r.quantity) >= n)
-  if (!inv) await giveBack(`Inventory does not have ${n} on one row`)
+  const inv = rowsOfPrinting(rows || [], printing).find(r => Number(r.quantity) >= n)
+  if (!inv) await giveBack(`Inventory does not have ${n}${printing ? ` ${PRINTING_NAME[printing]}` : ''} on one row`)
   const after = Number(inv.quantity) - n
   const { data: changed, error: updErr } = await supabase
     .from('singles').update({ quantity: after })
