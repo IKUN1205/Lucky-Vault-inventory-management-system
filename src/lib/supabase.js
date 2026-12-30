@@ -2623,7 +2623,10 @@ const _moveZones = async ({ tcgId, fromLocationId, toLocationId, qty, userId, br
   }
 }
 
-export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationId, qty, currentUserId, backToZones }) => {
+// zones: false leaves the zone records to the caller (the register: the copy goes from the Inventory zone to the customer, no showcase gains it).
+// An error with partial = true means copies may already have left the from room: do not deduct that room again.
+export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationId, qty, currentUserId, backToZones, mode = 'stock_check', zones: withZones = true }) => {
+  const partial = (message) => Object.assign(new Error(message), { partial: true })
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('Enter how many copies to move')
   if (fromLocationId === toLocationId) throw new Error('That is the same room')
   const rowsAt = async (loc) => {
@@ -2653,7 +2656,7 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
     .update({ quantity: s.quantity - qty })
     .eq('id', s.id).eq('location_id', fromLocationId).eq('quantity', s.quantity).eq('status', 'in_inventory')
     .select('id')
-  if (takeErr) throw takeErr
+  if (takeErr) throw partial(takeErr.message || String(takeErr))     // its answer may be all that was lost
   if (!took || took.length !== 1) throw new Error('This card changed just now (a sale?). Find it again and retry')
 
   let destId = d?.id || null
@@ -2681,21 +2684,21 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
       const after = await rowsAt(toLocationId)
       arrived = after.reduce((n, r) => n + (Number(r.quantity) || 0), 0) - (d?.quantity || 0)
     } catch { /* unknown, handled below */ }
-    if (arrived === null || arrived !== 0) throw new Error(`${err.message}. Check this card in both rooms before moving it again: tell Gary (row ${s.id})`)
+    if (arrived === null || arrived !== 0) throw partial(`${err.message}. Check this card in both rooms before moving it again: tell Gary (row ${s.id})`)
     const { data: back, error: backErr } = await supabase.from('singles')
       .update({ quantity: s.quantity })
       .eq('id', s.id).eq('quantity', s.quantity - qty)
       .select('id')
-    if (backErr || !back || back.length !== 1) throw new Error(`${err.message}. ${qty} left ${fromName} and could not be put back: tell Gary (row ${s.id})`)
+    if (backErr || !back || back.length !== 1) throw partial(`${err.message}. ${qty} left ${fromName} and could not be put back: tell Gary (row ${s.id})`)
     throw new Error(`Not moved: ${err.message}`)
   }
 
   const summary = `Moved ${qty}× ${_summarizeSingleForMove(s)} from ${fromName} → ${toName}`
-  const payload = { from_location_id: fromLocationId, to_location_id: toLocationId, qty, source_single_id: s.id, dest_single_id: destId, mode: 'stock_check' }
+  const payload = { from_location_id: fromLocationId, to_location_id: toLocationId, qty, source_single_id: s.id, dest_single_id: destId, mode }
   await logSingleEvent({ single_id: s.id, event_type: 'moved', summary, payload, acted_by_id: currentUserId || null })
   if (destId) await logSingleEvent({ single_id: destId, event_type: 'moved', summary, payload, acted_by_id: currentUserId || null })
-  const zones = await _moveZones({ tcgId, fromLocationId, toLocationId, qty, userId: currentUserId, brand: s.brand, backTo: backToZones })
-  return { moved: qty, left: s.quantity - qty, toName, card: s, ...zones }
+  const zones = withZones ? await _moveZones({ tcgId, fromLocationId, toLocationId, qty, userId: currentUserId, brand: s.brand, backTo: backToZones }) : {}
+  return { moved: qty, destId, left: s.quantity - qty, toName, card: s, ...zones }
 }
 
 // Batch wrapper around moveSingleUnit — Scan-page batch transfer.
@@ -5501,6 +5504,66 @@ const _bookStockPendingLine = async ({ source, quantity, salePrice, paymentMetho
   })
 }
 
+// Will 2026-12-29「门店没有的卡做一步先从库存里转1张去门店再sold」: the register moves the copies Inventory → Front Store (a Move on both rows of the
+// Activity Log), then sells them as an ordinary Front Store sale. The sale must always end up recorded, so whatever stops the move
+// (Inventory short, two rows of one id, another condition) books the sale the way it was before: resolveStockPending takes it straight out of
+// Inventory if it can, otherwise it waits on Stock Check. Never deducts Inventory a second time.
+export const STORE_MOVE_TAG = '[store-move]'
+const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId, cashierId, transactionId, saleDate, txMeta = {}, frontStoreId }) => {
+  const qty = Math.max(1, Number(quantity) || 1)
+  const bookPending = (saleNotes) => _bookStockPendingLine({ source, quantity: qty, salePrice, paymentMethodId, cashierId, transactionId, saleDate, txMeta, frontStoreId, saleNotes })
+  // The sale is recorded. A failed deduction leaves it on Stock Check, it must not fail the checkout.
+  const deductFrom = async (row, locationId, name) => {
+    try {
+      await resolveStockPending(row, 'deduct', locationId, { name, id: cashierId || null })
+    } catch (err) {
+      console.warn(`[register] ${row.tcg_id} stays on Stock Check: ${err.message}`)
+    }
+    return row
+  }
+
+  let moved
+  try {
+    moved = await moveStockBetweenRooms({
+      tcgId: source.tcg_id, fromLocationId: SINGLES_INVENTORY_ROOM_ID, toLocationId: frontStoreId, qty,
+      currentUserId: cashierId || null, mode: 'register', zones: false,
+    })
+    if (!moved.destId) throw Object.assign(new Error('the Front Store row is unknown'), { partial: true })
+  } catch (err) {
+    console.warn(`[register] ${source.tcg_id} not moved to Front Store: ${err.message}`)
+    if (err.partial) {
+      return await bookPending(`${STOCK_PENDING_TAG} The move from Inventory to Front Store stopped half way at the register: Inventory may already be ${qty} lower. Check this card in both rooms before pressing Deduct. Cost is blank until then.`)
+    }
+    return await deductFrom(await bookPending(), SINGLES_INVENTORY_ROOM_ID, 'the register automatically')
+  }
+  void _storeSaleZone(moved.card, qty, cashierId)   // the copy left Inventory: its zone record follows, not awaited
+
+  try {
+    return await sellSingleQtySplit(moved.destId, qty, {
+      sale_price_usd: Number(salePrice) || 0,
+      sale_channel: 'in_person',
+      sale_date: saleDate,
+      sale_notes: `${STORE_MOVE_TAG} Front Store had no more: ${qty} moved from Inventory at the register, then sold.`,
+      sold_by_id: cashierId || null,
+      payment_method_id: paymentMethodId || null,
+      transaction_id: transactionId,
+      transaction_type: txMeta.transactionType || 'sale',
+      trade_in_value_usd: txMeta.tradeInValue ?? null,
+      net_cash_usd: txMeta.netCash ?? null,
+    }, { zoneLater: true })
+  } catch (err) {
+    // Moved but not sold. The sale may have been written with only its answer lost: look before booking it again.
+    console.warn(`[register] ${source.tcg_id} moved to Front Store, the sale did not answer: ${err.message}`)
+    const { data: written, error: lookErr } = await supabase.from('singles').select('*')
+      .eq('transaction_id', transactionId).eq('tcg_id', source.tcg_id).eq('status', 'sold').like('sale_notes', `${STORE_MOVE_TAG}%`).limit(1)
+    if (lookErr) throw err
+    if (written?.length) return written[0]
+    // The copy is in Front Store now, so it comes out of there and not out of Inventory again.
+    const row = await bookPending(`${STOCK_PENDING_TAG} ${qty} moved from Inventory to Front Store at the register, but Front Store could not be deducted. Take ${qty} off Front Store, not Inventory. Cost is blank until then.`)
+    return await deductFrom(row, frontStoreId, 'the register automatically (moved to Front Store first, taken off there)')
+  }
+}
+
 // Will 11/12 (Gary's permissions): Mystery Game may hand out a single the chosen room has no copy of. The sale is recorded the
 // same way as the register's: no room deducted, tagged, listed at the top of Stock Check for John or Will to deduct or not.
 export const bookMysteryPendingSingle = async ({ source, quantity, unitPrice, cashierId, transactionId, saleDate, roomLabel, mysteryRoom, mysteryBatch }) => {
@@ -6211,7 +6274,7 @@ export const submitStorefrontTransaction = async ({
         })
         ok.push({ line, result })
       } else if (line.kind === 'single_pending') {
-        const result = await _bookStockPendingLine({
+        const result = await _moveThenSellLine({
           source: line.source,
           quantity: Number(line.quantity) || 1,
           salePrice: line.price,
@@ -6220,12 +6283,6 @@ export const submitStorefrontTransaction = async ({
           txMeta,
           frontStoreId,
         })
-        // The sale is recorded. A failed deduction leaves it on Stock Check, it must not fail the checkout.
-        try {
-          await resolveStockPending(result, 'deduct', SINGLES_INVENTORY_ROOM_ID, { name: 'the register automatically', id: cashierId || null })
-        } catch (err) {
-          console.warn(`[register] ${result.tcg_id} stays on Stock Check: ${err.message}`)
-        }
         ok.push({ line, result })
       } else if (line.kind === 'slab_manual' || line.kind === 'single_manual') {
         // Manual lines: cashier-typed description, NO inventory writes.

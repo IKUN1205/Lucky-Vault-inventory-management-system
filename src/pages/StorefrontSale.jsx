@@ -405,7 +405,7 @@ export default function StorefrontSale() {
     addToast(`Added: ${slab.item_name}`, 'success')
   }
 
-  // Gary 2026-11-05: Front Store short means the copy comes out of Inventory at checkout.
+  // Gary 2026-11-05: Front Store short means the copy is moved from Inventory to Front Store at checkout, then sold (Will 12/29).
   // If Inventory can't cover it either, the sale still goes through and waits on Stock Check.
   const addStockPending = (single) => {
     const key = `single_pending-${single.tcg_id}`
@@ -425,7 +425,7 @@ export default function StorefrontSale() {
         scanned_code: single.tcg_id,
       }]
     })
-    addToast(`${single.card_name}: Front Store has no more. This one comes out of Inventory if it has it.`, 'info')
+    addToast(`${single.card_name}: Front Store has no more. Checkout moves this one from Inventory to the store, then sells it.`, 'info')
   }
 
   const addOrIncrementSingle = async (single) => {
@@ -2785,7 +2785,7 @@ function CartRow({ line, onUpdate, onRemove, disabled, priceMode }) {
     qtyEditable = true
   } else if (line.kind === 'single_pending') {
     title = `${line.source.card_name}${line.source.card_number ? ` #${line.source.card_number}` : ''}`
-    sub = `⚠ Front Store has no more · comes out of Inventory if it has it · TCG ${line.source.tcg_id}`
+    sub = `⚠ Front Store has no more · checkout moves it from Inventory to the store, then sells it · TCG ${line.source.tcg_id}`
     available = 999
     qtyEditable = true
   } else if (line.kind === 'slab_manual') {
