@@ -2237,7 +2237,8 @@ export const markSinglesAsSoldBatch = async (entries) => {
   }
 }
 
-export const markSingleAsSold = async (id, saleData, { zoneLater = false } = {}) => {
+// expectQty: refuse when the row no longer holds this many (copies moved into it meanwhile would be sold along with it).
+export const markSingleAsSold = async (id, saleData, { zoneLater = false, expectQty = null } = {}) => {
   const patch = {
     status: 'sold',
     sale_price_usd: saleData.sale_price_usd,
@@ -2264,11 +2265,13 @@ export const markSingleAsSold = async (id, saleData, { zoneLater = false } = {})
   // one OVERWRITES the first sale's transaction_id, price, date and payment
   // method — a completed sale silently rewritten, which the sale-record rule
   // forbids outright, and the first payment is left with no item behind it.
-  const { data: rows, error } = await supabase
+  let write = supabase
     .from('singles')
     .update(patch)
     .eq('id', id)
     .neq('status', 'sold')
+  if (expectQty != null) write = write.eq('quantity', expectQty)
+  const { data: rows, error } = await write
     .select(`
       *,
       set:card_sets(id, brand, name, code, language),
@@ -5127,7 +5130,7 @@ const _sellSlabLine = async ({ slab, salePrice, paymentMethodId, cashierId, tran
 export const shouldSplitSingleRow = (sourceQty, sellQty) =>
   (Number(sourceQty) || 1) > 1 && (Number(sellQty) || 1) < (Number(sourceQty) || 1)
 
-export const sellSingleQtySplit = async (singleId, sellQtyRaw, saleData, { zoneLater = false } = {}) => {
+export const sellSingleQtySplit = async (singleId, sellQtyRaw, saleData, { zoneLater = false, exactQty = false } = {}) => {
   const { data: src, error: srcErr } = await supabase
     .from('singles').select('*').eq('id', singleId).single()
   if (srcErr) throw srcErr
@@ -5142,7 +5145,7 @@ export const sellSingleQtySplit = async (singleId, sellQtyRaw, saleData, { zoneL
   // note it does NOT touch quantity, so the row records "N sold", which is
   // right only when all N really were sold.
   if (!shouldSplitSingleRow(sourceQty, sellQty)) {
-    return await markSingleAsSold(singleId, saleData, { zoneLater })
+    return await markSingleAsSold(singleId, saleData, { zoneLater, expectQty: exactQty ? src.quantity : null })
   }
 
   // Partial sale: split the row — INSERT a clone with qty=sellQty +
@@ -5513,9 +5516,9 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
   const qty = Math.max(1, Number(quantity) || 1)
   const bookPending = (saleNotes) => _bookStockPendingLine({ source, quantity: qty, salePrice, paymentMethodId, cashierId, transactionId, saleDate, txMeta, frontStoreId, saleNotes })
   // The sale is recorded. A failed deduction leaves it on Stock Check, it must not fail the checkout.
-  const deductFrom = async (row, locationId, name) => {
+  const deductFrom = async (row, locationId, name, opts) => {
     try {
-      await resolveStockPending(row, 'deduct', locationId, { name, id: cashierId || null })
+      await resolveStockPending(row, 'deduct', locationId, { name, id: cashierId || null }, opts)
     } catch (err) {
       console.warn(`[register] ${row.tcg_id} stays on Stock Check: ${err.message}`)
     }
@@ -5532,7 +5535,7 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
   } catch (err) {
     console.warn(`[register] ${source.tcg_id} not moved to Front Store: ${err.message}`)
     if (err.partial) {
-      return await bookPending(`${STOCK_PENDING_TAG} The move from Inventory to Front Store stopped half way at the register: Inventory may already be ${qty} lower. Check this card in both rooms before pressing Deduct. Cost is blank until then.`)
+      return await bookPending(`${STOCK_PENDING_TAG} ${STORE_MOVE_TAG} The move from Inventory to Front Store stopped half way at the register: Inventory may already be ${qty} lower. Check this card in both rooms.`)
     }
     return await deductFrom(await bookPending(), SINGLES_INVENTORY_ROOM_ID, 'the register automatically')
   }
@@ -5550,17 +5553,24 @@ const _moveThenSellLine = async ({ source, quantity, salePrice, paymentMethodId,
       transaction_type: txMeta.transactionType || 'sale',
       trade_in_value_usd: txMeta.tradeInValue ?? null,
       net_cash_usd: txMeta.netCash ?? null,
-    }, { zoneLater: true })
+    }, { zoneLater: true, exactQty: true })
   } catch (err) {
-    // Moved but not sold. The sale may have been written with only its answer lost: look before booking it again.
+    // Moved but not sold. The sale may have been written with only its answer lost: look twice, a slow write may land late, before booking it again.
     console.warn(`[register] ${source.tcg_id} moved to Front Store, the sale did not answer: ${err.message}`)
-    const { data: written, error: lookErr } = await supabase.from('singles').select('*')
-      .eq('transaction_id', transactionId).eq('tcg_id', source.tcg_id).eq('status', 'sold').like('sale_notes', `${STORE_MOVE_TAG}%`).limit(1)
-    if (lookErr) throw err
-    if (written?.length) return written[0]
+    let looked = false
+    for (let i = 0; i < 2; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      const { data: written, error: lookErr } = await supabase.from('singles').select('*')
+        .eq('transaction_id', transactionId).eq('tcg_id', source.tcg_id).eq('status', 'sold').like('sale_notes', `${STORE_MOVE_TAG}%`).limit(1)
+      if (written?.length) return written[0]
+      looked = !lookErr
+    }
+    if (!looked) {     // unknown if it was written: record it for a person, touch no stock
+      return await bookPending(`${STOCK_PENDING_TAG} ${STORE_MOVE_TAG} ${qty} moved from Inventory to Front Store at the register, then the sale did not answer. It may be recorded twice: check this card's sales and Front Store. Do not take it off Inventory.`)
+    }
     // The copy is in Front Store now, so it comes out of there and not out of Inventory again.
-    const row = await bookPending(`${STOCK_PENDING_TAG} ${qty} moved from Inventory to Front Store at the register, but Front Store could not be deducted. Take ${qty} off Front Store, not Inventory. Cost is blank until then.`)
-    return await deductFrom(row, frontStoreId, 'the register automatically (moved to Front Store first, taken off there)')
+    const row = await bookPending(`${STOCK_PENDING_TAG} ${STORE_MOVE_TAG} ${qty} moved from Inventory to Front Store at the register, but Front Store could not be deducted. Take ${qty} off Front Store, not Inventory.`)
+    return await deductFrom(row, frontStoreId, 'the register automatically (moved to Front Store first, taken off there)', { zones: false })
   }
 }
 
@@ -5602,7 +5612,11 @@ export const listStockPendingSales = async (inventoryLocationId) => {
 }
 
 // action: 'deduct' takes the copies out of Inventory, 'none' leaves stock alone.
-export const resolveStockPending = async (row, action, inventoryLocationId, user) => {
+// zones: false leaves the zone records alone (the register: the copy never got a Front Store zone).
+export const resolveStockPending = async (row, action, inventoryLocationId, user, { zones = true } = {}) => {
+  if (action === 'deduct' && inventoryLocationId === SINGLES_INVENTORY_ROOM_ID && String(row.sale_notes || '').includes(STORE_MOVE_TAG)) {
+    throw new Error('This copy was already moved out of Inventory: not deducted again')
+  }
   const who = user?.name || 'someone'
   const today = new Date().toLocaleDateString('en-CA')
   const done = action === 'deduct'
@@ -5643,7 +5657,7 @@ export const resolveStockPending = async (row, action, inventoryLocationId, user
     payload: { stock_pending_sale: row.id, before: Number(inv.quantity), after },
     acted_by_id: user?.id || null,
   })
-  void _storeSaleZone(inv, n, user?.id)   // the copy left Inventory: its zone record follows (Will 11/26), not awaited
+  if (zones) void _storeSaleZone(inv, n, user?.id)   // the copy left Inventory: its zone record follows (Will 11/26), not awaited
   // Now we know which copy it was, so the sale carries its cost.
   const { error: costErr } = await supabase.from('singles').update({
     acquisition_cost_usd: inv.acquisition_cost_usd,

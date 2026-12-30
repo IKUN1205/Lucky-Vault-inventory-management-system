@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle, Loader2, MapPin, Play, ScanLine, Search } from 'lucide-react'
-import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, supabase } from '../lib/supabase'
+import { changeZoneQtyAt, fetchLocations, listStockPendingSales, moveStockBetweenRooms, resolveStockPending, STOCK_PENDING_TAG, STORE_MOVE_TAG, supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
 import { ToastContainer, useToast } from '../components/Toast'
 import { MAX_LOWERED_SHARE, RECENT_SALE_DAYS, STOCK_BRANDS, STORE_ZONE, STORE_ZONES, UNSORTED, ZONES, ZONE_GROUPS, dayOf, isBatchZone, isBigZone, isOverLimit, isStoreZone, labelId, loweredShare, nextZone, planZoneSubmit, showcasesLeft, storeWaitsFor, submitZones, resultCsv, zoneLabel, zoneRank, zoneMax, zoneState } from '../lib/stockCheck'
@@ -1179,19 +1179,24 @@ function StockPendingSales({ addToast, user }) {
         <br />门店和 Inventory 都不够，没有扣任何库。
       </p>
       <div className="text-sm">
-        {rows.map(r => (
+        {rows.map(r => {
+          // Will 12/29: the register had already started moving this copy out of Inventory, so it must not be deducted there again.
+          const movedNote = String(r.sale_notes || '').includes(STORE_MOVE_TAG)
+          return (
           <div key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 border-t border-vault-border/40">
             <span className="font-mono text-xs text-gray-400">{r.tcg_id}</span>
             <span className="flex-1 min-w-0 text-gray-200">{cardName(r)} ×{r.quantity}</span>
             <span className="text-xs text-gray-400">sold {r.sale_date} · Inventory has {r.inventory_qty}</span>
-            <button type="button" disabled={!!busy || r.inventory_qty < (Number(r.quantity) || 1)} onClick={() => act(r, 'deduct')} className="text-xs px-2.5 py-1.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded disabled:opacity-40 font-semibold">
+            {!movedNote && <button type="button" disabled={!!busy || r.inventory_qty < (Number(r.quantity) || 1)} onClick={() => act(r, 'deduct')} className="text-xs px-2.5 py-1.5 bg-vault-gold/25 border border-vault-gold/50 text-vault-gold rounded disabled:opacity-40 font-semibold">
               Yes, deduct / 从 Inventory 扣
-            </button>
+            </button>}
             <button type="button" disabled={!!busy} onClick={() => act(r, 'none')} className="text-xs px-2.5 py-1.5 border border-vault-border text-gray-300 rounded disabled:opacity-40">
-              No, don't deduct / 不扣
+              {movedNote ? 'Checked, close it / 查过了' : "No, don't deduct / 不扣"}
             </button>
+            {movedNote && <div className="w-full text-xs text-amber-300">{r.sale_notes.replace(STOCK_PENDING_TAG, '').replace(STORE_MOVE_TAG, '').trim()}</div>}
           </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
