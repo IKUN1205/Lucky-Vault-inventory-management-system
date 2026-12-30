@@ -266,6 +266,11 @@ export default function MovedInventory() {
   // Gary 2026-11-05: the row is the first one in the chosen source with a copy
   // left; each room's copies are their own cart line.
   const addMysterySingle = async (picked) => {
+    // Room by room: a room's own row counts even when another room has a row that names the printing.
+    const fitting = async ({ tcg_id, label_printing }) => {
+      const rows = await fetchLiveSinglesByTcgId(tcg_id)
+      return rows.filter(r => rowsOfPrinting(rows.filter(x => x.location_id === r.location_id), label_printing).includes(r))
+    }
     let order
     try {
       if (picked.tcg_id) {
@@ -276,7 +281,7 @@ export default function MovedInventory() {
       const frontId = await getFrontStoreLocationId()
       // A row with no TCG ID can only be that row: it was picked by hand.
       order = picked.tcg_id
-        ? mysterySourceRows(rowsOfPrinting(await fetchLiveSinglesByTcgId(picked.tcg_id), picked.label_printing), mysterySource, frontId, SINGLES_INVENTORY_ROOM_ID)
+        ? mysterySourceRows(await fitting(picked), mysterySource, frontId, SINGLES_INVENTORY_ROOM_ID)
         : [picked]
     } catch (err) {
       addToast(`Lookup failed: ${err.message || err}`, 'error')

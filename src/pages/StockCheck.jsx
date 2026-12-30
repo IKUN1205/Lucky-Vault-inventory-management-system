@@ -1754,7 +1754,7 @@ function FindCard({ addToast, user }) {
     if (moveBusy) return
     setMoveBusy(true)
     try {
-      const res = await moveStockBetweenRooms({ tcgId: r.id, fromLocationId: r.loc, toLocationId: MOVE_TO[r.loc].id, qty: Number(moving.qty), currentUserId: user?.id })
+      const res = await moveStockBetweenRooms({ tcgId: r.id, fromLocationId: r.loc, toLocationId: MOVE_TO[r.loc].id, qty: Number(moving.qty), currentUserId: user?.id, printing: labelPrinting(lastTerm.current) })
       addToast(`Moved ${res.moved} to ${res.toName}. ${res.left} left here.${res.zoneNote ? ` ${res.zoneNote}.` : ''} / 已移 ${res.moved} 张，这边还剩 ${res.left} 张`, 'success')
       setMoving(null)                   // done: the form cannot send the same move twice, whatever the refresh does
       await search(lastTerm.current)

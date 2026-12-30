@@ -11,6 +11,7 @@ import {
   searchSlabsForStorefront,
 } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
+import { labelText } from '../lib/stockCheck'
 import { ToastContainer, useToast } from '../components/Toast'
 import Instructions from '../components/Instructions'
 import useMarketPrices from '../lib/useMarketPrices'
@@ -471,7 +472,7 @@ export default function StorefrontSale() {
         frontId = await getFrontStoreLocationId()
         // A pick from manual search can be any room's row: Front Store still goes first.
         if (single.location_id !== frontId && single.tcg_id) {
-          const r = await lookupScannedCode(`${single.tcg_id}${single.label_printing ? `-${single.label_printing}` : ''}`, { preferLocationId: frontId })
+          const r = await lookupScannedCode(labelText(single.tcg_id, single.label_printing), { preferLocationId: frontId })
           if (r.kind === 'single' && r.single.status !== 'sold') single = r.single
         }
       } catch (err) {

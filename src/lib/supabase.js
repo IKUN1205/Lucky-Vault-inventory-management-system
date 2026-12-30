@@ -2648,7 +2648,8 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
   }
   if (!from.length) throw new Error(`None of this card${printing ? ` (${PRINTING_NAME[printing]})` : ''} in this room / 这边没有这张`)
   if (from.length !== 1) throw new Error(`${from.length} stock rows for this card here: ask Gary`)
-  const to = rowsOfPrinting(allTo, rowPrinting(from[0]))
+  // A label without a printing stops at two rows in the other room, as before.
+  const to = !printing && allTo.length > 1 ? allTo : rowsOfPrinting(allTo, printing || rowPrinting(from[0]))
   if (to.length > 1) throw new Error(`${to.length} stock rows for this card in the other room: ask Gary`)
   const s = from[0], d = to[0]
   if (s.form === 'graded') throw new Error('Graded cards do not move here')
@@ -2677,6 +2678,7 @@ export const moveStockBetweenRooms = async ({ tcgId, fromLocationId, toLocationI
       if (!data || data.length !== 1) throw new Error('The other room changed just now')
     } else {
       const clone = { ...s, location_id: toLocationId, quantity: qty }
+      if (printing && !rowPrinting(s)) clone.notes = `${s.notes ? `${s.notes} · ` : ''}PRINTING=${PRINTING_NAME[printing]}`     // the label said it
       delete clone.id
       delete clone.created_at
       delete clone.updated_at
@@ -4364,8 +4366,10 @@ export const lookupScannedCode = async (code, { preferLocationId = null } = {}) 
     if (restErr) throw restErr
     if (rows && rows.length > 0) {
       const rank = (s) => s === 'in_inventory' ? 0 : s === 'listed' ? 1 : 2
-      const sorted = [...rows].sort((a, b) => rank(a.status) - rank(b.status))
-      return { kind: 'single', single: sorted[0] }
+      const printing = labelPrinting(trimmed)
+      const fitting = rowsOfPrinting(rows, printing)
+      const sorted = [...(fitting.length ? fitting : rows)].sort((a, b) => rank(a.status) - rank(b.status))
+      return { kind: 'single', single: printing ? { ...sorted[0], label_printing: printing, label_missing: !fitting.length } : sorted[0] }
     }
   }
 
@@ -4787,7 +4791,7 @@ export const fetchSinglesAtLocation = async (locationId) => {
   return fetchAllPages(() => supabase
     .from('singles')
     .select(`
-      id, card_name, card_number, condition, quantity, tcg_id, status, form,
+      id, card_name, card_number, condition, quantity, tcg_id, status, form, notes, location_id,
       set:card_sets(id, name)
     `)
     .eq('location_id', locationId)
@@ -4886,7 +4890,8 @@ export const searchSinglesForStorefront = async (q, limit = 20) => {
     .order('card_name')
     .limit(limit)
   if (error) throw error
-  return (data || []).map(single => ({ kind: 'single', single }))
+  const printing = labelPrinting(typed)
+  return rowsOfPrinting(data || [], printing).map(single => ({ kind: 'single', single: printing ? { ...single, label_printing: printing } : single }))
 }
 
 // Slabs by partial item_name / cert_number. Only returns currently
