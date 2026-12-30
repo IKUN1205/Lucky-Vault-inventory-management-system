@@ -5498,7 +5498,7 @@ export const SINGLES_INVENTORY_ROOM_ID = '6d89a23e-c250-4dcd-81cf-2b4dd26c7592'
 
 // Written on a sale whose label named the printing, and read again when that sale is deducted.
 const _labelNote = (tcgId, printing) => `[label ${tcgId}-${printing}]`
-const _notedPrinting = (saleNotes) => String(saleNotes || '').match(/\[label \d+-(1ST|UNL|HOLO|RH)\]/)?.[1] || null
+const _notedPrinting = (saleNotes) => String(saleNotes || '').match(/\[label \d+-(1ST|UNL|HOLO|RH|NORMAL)\]/)?.[1] || null
 
 const _bookStockPendingLine = async ({ source, quantity, salePrice, paymentMethodId, cashierId, transactionId, saleDate, txMeta = {}, frontStoreId, saleNotes, summary, mysteryRoom, mysteryBatch }) => {
   const qty = Math.max(1, Number(quantity) || 1)

@@ -8,23 +8,24 @@ export const LABEL_ALIASES = {
   '149080': '716193',  // Buzzwole GX 57/111: Crimson Invasion -> 30th Celebration Classic Collection
   '9910015': '9910072', // Will 11/18: Japanese Sabo OP09-027 labelled 9910015 is the 3 Brothers Pack version (own id 9910072)
 }
-// Will 12/29「1st 印 84665-1ST，Unlimited 印 84665-UNL 没问题」: a label may carry the printing after the id (also -H Holo / -RH Reverse Holo). Counts and zones
+// Will 12/29「1st 印 84665-1ST，Unlimited 印 84665-UNL 没问题」: a label may carry the printing after the id (also -H Holo / -RH Reverse Holo / -N Normal). Counts and zones
 // still go by the id alone; the register and the moves use the printing to take the right row.
-const LABEL_WITH_PRINTING = /^(\d+)-(1ST|UNL|H|RH)$/i
+const LABEL_WITH_PRINTING = /^(\d+)-(1ST|UNL|H|RH|N)$/i
 export const labelPrinting = (raw) => {
   const p = String(raw ?? '').trim().match(LABEL_WITH_PRINTING)?.[2].toUpperCase() || null
-  return p === 'H' ? 'HOLO' : p
+  return p === 'H' ? 'HOLO' : p === 'N' ? 'NORMAL' : p
 }
 // The printing of a stock row, from the PRINTING= tag in its notes; null when the row does not say.
 export const rowPrinting = (row) => {
   const p = String(row?.notes || '').match(/PRINTING=\s*([^·]+)/)?.[1].trim() || ''
-  return /^1st/i.test(p) ? '1ST' : /^unl/i.test(p) ? 'UNL' : /^reverse/i.test(p) ? 'RH' : /^holo/i.test(p) ? 'HOLO' : /^normal/i.test(p) ? 'NORMAL' : null
+  return /^1st/i.test(p) ? '1ST' : /^unl/i.test(p) ? 'UNL' : /^reverse/i.test(p) ? 'RH' : /^holo/i.test(p) ? 'HOLO' : /^normal/i.test(p) ? 'NORMAL' : /^foil/i.test(p) ? 'FOIL' : null
 }
 // Two printings that cannot be the same card. An old card noted only Holofoil / Normal can still be an Unlimited one, so that is no conflict; Reverse is.
 export const printingsConflict = (a, b) => {
   if (!a || !b || a === b) return false
   if (a === '1ST' || b === '1ST') return true
   if (a === 'RH' || b === 'RH') return true
+  if ([a, b].every(x => x === 'HOLO' || x === 'FOIL')) return false     // two words for foil
   return a !== 'UNL' && b !== 'UNL'
 }
 // The rows a scan of that printing may take: rows that say so, else rows that do not contradict it. Never another printing's row.
@@ -34,8 +35,8 @@ export const rowsOfPrinting = (rows, printing) => {
   return same.length ? same : rows.filter(r => !printingsConflict(rowPrinting(r), printing))
 }
 // The label text again, for a second lookup of the same card.
-export const labelText = (id, printing) => (printing ? `${id}-${printing === 'HOLO' ? 'H' : printing}` : `${id}`)
-export const PRINTING_NAME = { '1ST': '1st Edition', UNL: 'Unlimited', HOLO: 'Holofoil', RH: 'Reverse Holofoil' }
+export const labelText = (id, printing) => (printing ? `${id}-${{ HOLO: 'H', NORMAL: 'N' }[printing] || printing}` : `${id}`)
+export const PRINTING_NAME = { '1ST': '1st Edition', UNL: 'Unlimited', HOLO: 'Holofoil', RH: 'Reverse Holofoil', NORMAL: 'Normal' }
 export const labelId = (raw) => {
   const id = String(raw ?? '').trim().replace(LABEL_WITH_PRINTING, '$1')
   return Object.hasOwn(LABEL_ALIASES, id) ? LABEL_ALIASES[id] : id
